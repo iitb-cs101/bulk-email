@@ -1,113 +1,302 @@
-<!doctype html>
+<!DOCTYPE html>
+
 <html lang="en">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Email Sender</title>
-  <link href="https://cdn.jsdelivr.net/npm/quill@1.3.7/dist/quill.snow.css" rel="stylesheet">
-  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+<meta charset="utf-8"/>
+<meta content="width=device-width, initial-scale=1" name="viewport"/>
+<title>Bulk Email Manager</title>
+<link href="https://cdn.jsdelivr.net/npm/quill@1.3.7/dist/quill.snow.css" rel="stylesheet"/>
+<link href="{{ url_for('static', filename='style.css') }}" rel="stylesheet"/>
 </head>
 <body>
-<div class="container">
-  <header>
-    <h1>Email Sender</h1>
-    <p class="subtitle">Compose, preview, test, and send personalized emails from a CSV.</p>
-  </header>
-
-  <section class="card">
-    <h2>1. Upload CSV</h2>
-    <div class="upload-row">
-      <input id="csvFile" type="file" accept=".csv">
-      <button id="uploadBtn">Upload CSV</button>
-    </div>
-    <div id="csvInfo" class="status"></div>
-    <div id="csvPreview"></div>
-  </section>
-
-  <section class="card">
-    <h2>2. Compose email</h2>
-
-    <label for="subject">Subject</label>
-    <input id="subject" class="text-input" type="text" placeholder="Enter email subject">
-
-    <div class="variable-area">
-      <div><strong>CSV variables:</strong> <span id="variableHint">Upload a CSV first.</span></div>
-      <div id="variables" class="variables"></div>
-    </div>
-
-    <label>Email body</label>
-    <div id="toolbar">
-      <span class="ql-formats">
-        <button class="ql-bold"></button>
-        <button class="ql-italic"></button>
-        <button class="ql-underline"></button>
-        <button class="ql-strike"></button>
-      </span>
-      <span class="ql-formats">
-        <select class="ql-header">
-          <option selected></option>
-          <option value="1"></option>
-          <option value="2"></option>
-          <option value="3"></option>
-        </select>
-      </span>
-      <span class="ql-formats">
-        <button class="ql-list" value="ordered"></button>
-        <button class="ql-list" value="bullet"></button>
-        <button class="ql-indent" value="-1"></button>
-        <button class="ql-indent" value="+1"></button>
-      </span>
-      <span class="ql-formats">
-        <button class="ql-link"></button>
-        <button class="ql-blockquote"></button>
-        <button class="ql-clean"></button>
-      </span>
-    </div>
-    <div id="editor"></div>
-
-    <div id="validation" class="validation"></div>
-
-    <div class="button-row">
-      <button id="validateBtn" class="secondary">Validate</button>
-      <button id="previewBtn" class="secondary">Preview</button>
-    </div>
-  </section>
-
-  <section class="card">
-    <h2>3. Test email</h2>
-    <p>Send one personalized email to yourself before sending the full batch.</p>
-    <div class="test-row">
-      <input id="testAddress" class="text-input" type="email" placeholder="your@email.com">
-      <select id="testRow"></select>
-      <button id="testBtn">Send test email</button>
-    </div>
-    <div id="testResult" class="status"></div>
-  </section>
-
-  <section class="card">
-    <h2>4. Send emails</h2>
-    <div id="sendSummary" class="summary">Upload a CSV and validate the template first.</div>
-    <button id="sendBtn" class="danger" disabled>SEND EMAILS</button>
-
-    <div id="progressArea" class="hidden">
-      <div class="progress-track"><div id="progressBar"></div></div>
-      <div id="progressText"></div>
-      <button id="cancelBtn" class="secondary">Cancel sending</button>
-      <a id="logLink" class="hidden" href="#">Download send log</a>
-    </div>
-  </section>
-</div>
-
-<div id="previewModal" class="modal hidden">
-  <div class="modal-content">
-    <button id="closeModal" class="close">×</button>
-    <h2>Email preview</h2>
-    <div id="previewTabs" class="tabs"></div>
-    <div id="previewContent"></div>
+<div class="app-shell">
+<aside class="sidebar" id="sidebar">
+<div class="brand"><div class="brand-mark"><svg aria-hidden="true" viewbox="0 0 24 24"><path d="M3 6.5 12 13l9-6.5M4.5 5h15A1.5 1.5 0 0 1 21 6.5v11a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5v-11A1.5 1.5 0 0 1 4.5 5Z"></path></svg></div><div><strong>Bulk Email</strong><span>MANAGER</span></div></div>
+<div class="nav-label">WORKSPACE</div>
+<nav aria-label="Main navigation" class="main-nav">
+<button class="nav-item active" data-page="dashboard"><span class="nav-icon">▦</span>Dashboard</button>
+<button class="nav-item" data-page="quick-send"><span class="nav-icon">➤</span>Quick Send </button>
+<button class="nav-item" data-page="campaigns"><span class="nav-icon">▤</span>Campaigns</button>
+<button class="nav-item" data-page="contacts"><span class="nav-icon">♙</span>Contacts &amp; Groups</button>
+<button class="nav-item" data-page="templates"><span class="nav-icon">▧</span>Email Templates</button>
+<button class="nav-item" data-page="reports"><span class="nav-icon">▥</span>Reports</button>
+</nav>
+<div class="sidebar-bottom"><div class="nav-label">PREFERENCES</div><button class="nav-item" data-page="settings"><span class="nav-icon">⚙</span>Settings</button><div class="sidebar-note"><span class="status-dot"></span><span>Local application<br/><small>Your data stays on this server</small></span></div></div>
+</aside>
+<main class="main-area">
+<header class="topbar"><button aria-label="Toggle navigation" class="mobile-menu" id="mobileMenu">☰</button><div class="breadcrumb"><span>Workspace</span><span class="crumb-sep">/</span><strong id="pageCrumb">Dashboard</strong></div><div class="topbar-right"><span class="local-indicator"><i></i> Local workspace</span><div class="avatar">A</div></div></header>
+<div class="page-wrap">
+<div class="page-heading"><div><div class="eyebrow">EMAIL OPERATIONS</div><h1 id="pageTitle">Dashboard</h1><p id="pageSubtitle">A clear overview of your email activity.</p></div><button class="button-primary heading-action" data-go="quick-send">＋ Compose email</button></div>
+<section class="page-view active" id="page-dashboard">
+<div class="stats-grid" id="analyticsDashboard"></div>
+<div class="dashboard-grid"><div class="panel"><div class="panel-heading"><div><h2>Recent sending activity</h2><p>Your latest email operations</p></div><button class="text-button" data-go="campaigns">View history →</button></div><div aria-live="polite" class="management-list" id="dashboardRecent"><p class="muted">Loading recent activity…</p></div></div><div class="panel quick-actions"><div class="panel-heading"><div><h2>Quick actions</h2><p>Get started with a common task</p></div></div><button class="action-tile" data-go="quick-send"><span class="action-icon blue">➤</span><span><strong>Send an email</strong><small>Upload a CSV and compose a message</small></span><b>→</b></button><button class="action-tile" data-go="contacts"><span class="action-icon green">♙</span><span><strong>Manage contacts</strong><small>Import recipients and organise groups</small></span><b>→</b></button><button class="action-tile" data-go="templates"><span class="action-icon violet">▧</span><span><strong>Use a template</strong><small>Reuse a saved email format</small></span><b>→</b></button></div></div>
+<div class="panel dashboard-note"><div class="note-icon">i</div><div><strong>Quick Send does not require saving anything</strong><p>Upload a CSV, compose and send. Saving campaigns, contacts and templates is always optional.</p></div></div>
+</section>
+<section class="page-view" id="page-quick-send">
+<div class="workflow-intro"><span class="workflow-badge">QUICK SEND</span><span>One-time email · No campaign or contact list required</span></div>
+<div class="step-layout"><aside class="step-rail"><div class="step-link active" data-step-target="recipients"><b>1</b><span><strong>Recipients</strong><small>Upload CSV</small></span></div><div class="step-link" data-step-target="attachments"><b>2</b><span><strong>Attachments</strong><small>Optional files</small></span></div><div class="step-link" data-step-target="compose"><b>3</b><span><strong>Compose</strong><small>Subject and message</small></span></div><div class="step-link" data-step-target="send"><b>4</b><span><strong>Review &amp; send</strong><small>Confirm recipients</small></span></div></aside><div class="step-content">
+<div class="step-section" id="step-recipients"><section class="panel form-panel"><div class="section-heading"><div><span class="section-kicker">STEP 1</span><h2>Choose your recipients</h2><p>Upload a CSV file containing an <code>Email</code> column. Other columns can be used to personalise the message.</p></div><span class="section-icon">▤</span></div>
+<div class="file-dropzone" id="recipientCsvDropzone">
+  <input accept=".csv" class="file-input-hidden" id="csvFile" tabindex="-1" type="file"/>
+  <div class="file-dropzone-main">
+    <span aria-hidden="true" class="file-dropzone-icon">↑</span>
+    <div class="file-dropzone-copy"><strong>Drop your recipient CSV here</strong><span>CSV file with an Email column</span></div>
+    <button class="button-secondary" data-file-trigger="csvFile" type="button">Browse files</button>
   </div>
 </div>
-
-<script src="https://cdn.jsdelivr.net/npm/quill@1.3.7/dist/quill.min.js"></script>
-<script src="{{ url_for('static', filename='app.js') }}"></script>
-</body>
-</html>
+<div aria-live="polite" class="file-selection hidden" id="recipientCsvSelection"></div>
+<div class="upload-actions"><button class="button-primary" id="uploadBtn" type="button">Upload recipients</button><span>We’ll preview the data before you continue.</span></div>
+<div class="status" id="csvInfo" aria-live="polite"></div>
+<div id="csvPreview"></div>
+<div class="additional-data-panel hidden" id="additionalRecipientDataPanel">
+  <div class="section-heading"><div><span class="section-kicker">OPTIONAL</span><h2>Additional recipient data</h2><p>Use another CSV to add information that changes for this email, such as lab venue, machine number, marks, exam centre or interview slot. This does not change your saved contacts.</p></div><span class="section-icon">＋</span></div>
+  <div class="file-dropzone file-dropzone-compact" id="additionalCsvDropzone">
+    <input accept=".csv" class="file-input-hidden" id="additionalCsvFile" tabindex="-1" type="file"/>
+    <div class="file-dropzone-main"><span aria-hidden="true" class="file-dropzone-icon">↑</span><div class="file-dropzone-copy"><strong>Choose an additional CSV</strong><span>Match its rows to your recipients</span></div><button class="button-secondary" data-file-trigger="additionalCsvFile" type="button">Browse files</button></div>
+  </div>
+  <div aria-live="polite" class="file-selection hidden" id="additionalCsvSelection"></div>
+  <div class="upload-actions"><button class="button-secondary" id="mergeAdditionalBtn" disabled type="button">Merge additional data</button></div>
+  <div class="merge-mapping-grid">
+    <div><label for="additionalBaseKey">Match against recipient column</label><select class="text-input" id="additionalBaseKey" disabled><option value="">Upload recipients first</option></select></div>
+    <div><label for="additionalExtraKey">Matching column in additional CSV</label><select class="text-input" id="additionalExtraKey" disabled><option value="">Choose additional CSV first</option></select></div>
+  </div>
+  <p class="help-text">Example: match <strong>Roll</strong> in your contacts with <strong>Roll</strong> in Lab_Seating.csv. The additional columns become available as email variables, e.g. <code>{% raw %}{{LabVenue}}{% endraw %}</code> and <code>{% raw %}{{MachineNumber}}{% endraw %}</code>.</p>
+  <div class="status" id="additionalDataStatus" aria-live="polite"></div>
+  <div id="additionalDataReport"></div>
+</div>
+</section></div>
+<div class="step-section" id="step-attachments"><section class="panel form-panel"><div class="section-heading"><div><span class="section-kicker">STEP 2</span><h2>Add attachments<span class="optional"> (optional)</span></h2><p>Send shared files to everyone, or match individual files using a recipient identifier.</p></div><span class="section-icon">⌁</span></div>
+<div class="attachment-picker">
+  <label for="commonFiles">Common attachments <span class="optional">· sent to everyone</span></label>
+  <div class="file-dropzone file-dropzone-compact" id="commonFilesDropzone">
+    <input class="file-input-hidden" id="commonFiles" multiple="" tabindex="-1" type="file"/>
+    <div class="file-dropzone-main"><span aria-hidden="true" class="file-dropzone-icon">＋</span><div class="file-dropzone-copy"><strong>Add shared files</strong><span>These attachments go to every recipient</span></div><button class="button-secondary" data-file-trigger="commonFiles" type="button">Browse files</button></div>
+  </div>
+  <div aria-live="polite" class="file-selection hidden" id="commonFilesSelection"></div>
+</div>
+<label for="identifierColumn">Recipient identifier column</label>
+<select class="text-input" disabled="" id="identifierColumn">
+<option value="">Upload a CSV first</option>
+</select>
+<div class="attachment-picker">
+  <label for="archiveFiles">Personalised attachments <span class="optional">· matched by recipient identifier</span></label>
+  <div class="file-dropzone file-dropzone-compact" id="archiveFilesDropzone">
+    <input accept=".zip,.tar,.gz,.tgz,.tar.gz,.bz2,.tbz2,.tar.bz2,.xz,.txz,.tar.xz" class="file-input-hidden" id="archiveFiles" multiple="" tabindex="-1" type="file"/>
+    <div class="file-dropzone-main"><span aria-hidden="true" class="file-dropzone-icon">▧</span><div class="file-dropzone-copy"><strong>Drop an archive or browse</strong><span>ZIP, TAR, GZ, BZ2 or XZ</span></div><button class="button-secondary" data-file-trigger="archiveFiles" type="button">Browse files</button></div>
+  </div>
+  <div aria-live="polite" class="file-selection hidden" id="archiveFilesSelection"></div>
+</div>
+<div class="button-row attachment-actions">
+<button class="secondary" disabled="" id="processAttachmentsBtn">Process attachments</button>
+<button class="secondary" disabled="" id="clearAttachmentsBtn">Clear attachments</button>
+</div>
+<div class="status" id="attachmentStatus"></div>
+<div id="attachmentReport"></div>
+</section></div>
+<div class="step-section" id="step-compose"><section class="panel form-panel"><div class="section-heading"><div><span class="section-kicker">STEP 3</span><h2>Compose your email</h2><p>Use CSV variables to personalise each recipient's message.</p></div><span class="section-icon">✎</span></div>
+<label for="subject">Subject</label>
+<input class="text-input" id="subject" placeholder="Enter email subject" type="text"/>
+<div class="variable-area">
+<div><strong>CSV variables:</strong> <span id="variableHint">Upload a CSV first.</span></div>
+<div class="variables" id="variables"></div>
+</div>
+<label>Email body</label>
+<div id="toolbar">
+<span class="ql-formats">
+<button class="ql-bold"></button>
+<button class="ql-italic"></button>
+<button class="ql-underline"></button>
+<button class="ql-strike"></button>
+</span>
+<span class="ql-formats">
+<select class="ql-header">
+<option selected=""></option>
+<option value="1"></option>
+<option value="2"></option>
+<option value="3"></option>
+</select>
+</span>
+<span class="ql-formats">
+<button class="ql-list" value="ordered"></button>
+<button class="ql-list" value="bullet"></button>
+<button class="ql-indent" value="-1"></button>
+<button class="ql-indent" value="+1"></button>
+</span>
+<span class="ql-formats">
+<button class="ql-link"></button>
+<button class="ql-blockquote"></button>
+<button class="ql-clean"></button>
+</span>
+</div>
+<div id="editor"></div>
+<div class="save-campaign-row">
+<label for="campaignName">Campaign name <span class="optional">(optional)</span></label>
+<div class="upload-row">
+<input class="text-input" id="campaignName" placeholder="e.g. CS101 Quiz 1 Results" type="text"/>
+<button class="secondary" disabled="" id="saveCampaignBtn">Save campaign</button>
+</div>
+<div class="status" id="campaignSaveStatus"></div>
+</div>
+<div class="validation" id="validation"></div>
+<div class="button-row">
+<button class="secondary" id="validateBtn">Validate</button>
+<button class="secondary" id="previewBtn">Preview</button>
+</div>
+</section><section class="panel form-panel">
+<h2>4. Test email</h2>
+<p>Send one personalized email to yourself before sending the full batch.</p>
+<label for="testProfileSelect">Sending profile</label><select class="text-input" id="testProfileSelect"></select>
+<div class="test-row">
+<input class="text-input" id="testAddress" placeholder="your@email.com" type="email"/>
+<select id="testRow"></select>
+<button id="testBtn">Send test email</button>
+</div>
+<div class="status" id="testResult"></div>
+</section></div>
+<div class="step-section" id="step-send"><section class="panel form-panel"><div class="section-heading"><div><span class="section-kicker">STEP 4</span><h2>Review and send</h2><p>Check the recipients, attachments and sending status.</p></div><span class="section-icon">✓</span></div>
+<div class="summary" id="sendSummary">Upload a CSV and validate the template first.</div>
+<label for="sendProfileSelect">Send using profile</label><select class="text-input" id="sendProfileSelect"></select>
+<button class="primary" disabled="" id="reviewBtn">Review recipients</button>
+<div class="hidden" id="progressArea">
+<div class="progress-track"><div id="progressBar"></div></div>
+<div id="progressText"></div>
+<button class="secondary hidden" id="retrySelectedBtn">Retry selected failed recipients</button>
+<div class="table-wrap" id="recipientStatusDetails"></div>
+<div class="button-row"><button class="secondary" id="pauseBtn">Pause sending</button><button class="secondary hidden" id="resumeBtn">Resume pending</button><button class="secondary hidden" id="retryBtn">Retry failed</button><button class="secondary" id="cancelBtn">Cancel sending</button></div>
+<a aria-label="Download send log" class="download-link hidden" href="#" id="logLink"><span aria-hidden="true" class="download-link-icon">↓</span><span>Download send log</span></a>
+</div>
+</section></div>
+<div class="step-footer"><button class="button-secondary" disabled="" id="stepBack">← Back</button><button class="button-primary" id="stepNext">Continue →</button></div>
+</div></div>
+</section>
+<section class="page-view" id="page-campaigns"><div class="panel"><div class="panel-heading"><div><h2>Saved campaigns</h2><p>Reopen, duplicate or manage your reusable email campaigns.</p></div><button class="button-secondary" id="refreshCampaignsBtn">↻ Refresh</button></div>
+<div aria-live="polite" class="status" id="campaignActionStatus"></div>
+<div class="management-list" id="campaignList"><p class="muted">Loading saved campaigns...</p></div>
+</div></section>
+<section class="page-view" id="page-contacts">
+<div class="panel">
+  <div class="panel-heading"><div><h2>Import a contact list</h2><p>Upload a CSV once, choose its email column, review the data, and save it as a reusable group.</p></div></div>
+  <div class="form-grid">
+    <div><label for="contactGroupName">Group name</label><input class="text-input" id="contactGroupName" placeholder="e.g. CS101 Jan 2027"></div>
+    <div><label for="contactGroupDescription">Description (optional)</label><input class="text-input" id="contactGroupDescription" placeholder="e.g. First-year BTech students"></div>
+  </div>
+  <div class="contact-import-flow">
+    <div class="contact-upload-box"><strong>1. Choose your CSV file</strong><p class="help-text">Include an email address column. Other columns (Name, RollNumber, Department, Marks, etc.) are saved and can be used for personalisation.</p><input accept=".csv" id="contactCsv" type="file"><button class="secondary" id="previewContactsBtn">Preview CSV</button></div>
+    <div id="contactCsvMapping" class="hidden contact-mapping-box">
+      <strong>2. Tell us which column contains email addresses</strong>
+      <p class="help-text">The email column is the only required field. All other columns are retained as contact details.</p>
+      <label for="contactEmailColumn">Email address column</label><select class="text-input" id="contactEmailColumn"></select>
+      <div id="contactCsvPreview" class="table-wrap"></div>
+      <button class="primary" id="importContactsBtn">Save contacts to this group</button>
+    </div>
+  </div>
+  <div aria-live="polite" class="status" id="contactStatus"></div>
+</div>
+<div class="panel"><div class="panel-heading"><div><h2>Saved contact groups</h2><p>Select a group when composing an email. You can also download its CSV.</p></div><button class="button-secondary" id="refreshContactsBtn">↻ Refresh groups</button></div><div class="management-list" id="contactGroups"><p class="muted">Loading groups…</p></div></div>
+</section>
+<section class="page-view" id="page-templates">
+<div class="panel">
+  <div class="panel-heading"><div><h2>Create an email template</h2><p>Write and save a reusable message here. You do not need to upload a CSV or start a campaign.</p></div><button class="button-secondary" id="newTemplateBtn">＋ New template</button></div>
+  <div id="templateEditorPanel" class="template-editor-panel">
+    <div class="form-grid">
+      <div><label for="templateName">Template name</label><input class="text-input" id="templateName" placeholder="e.g. Quiz marks notification"></div>
+      <div><label for="templateCategory">Category (optional)</label><input class="text-input" id="templateCategory" placeholder="e.g. Course announcements"></div>
+    </div>
+    <div><label for="templateSubject">Email subject</label><input class="text-input" id="templateSubject" placeholder="e.g. CS101 – Quiz {% raw %}{{QuizNumber}}{% endraw %} marks"></div>
+    <div class="template-variable-help"><strong>Personalisation variables</strong><p>Use placeholders such as <code>{% raw %}{{Name}}{% endraw %}</code>, <code>{% raw %}{{RollNumber}}{% endraw %}</code> or <code>{% raw %}{{Marks}}{% endraw %}</code>. They will be replaced with each recipient's CSV/contact details when you use the template.</p></div>
+    <label>Email message</label>
+    <div id="templateToolbar">
+      <span class="ql-formats"><button class="ql-bold"></button><button class="ql-italic"></button><button class="ql-underline"></button></span>
+      <span class="ql-formats"><select class="ql-header"><option selected=""></option><option value="1"></option><option value="2"></option></select></span>
+      <span class="ql-formats"><button class="ql-list" value="ordered"></button><button class="ql-list" value="bullet"></button></span>
+      <span class="ql-formats"><button class="ql-link"></button><button class="ql-blockquote"></button><button class="ql-clean"></button></span>
+    </div>
+    <div id="templateEditor"></div>
+    <div class="button-row template-actions"><button class="primary" id="saveTemplateBtn">Save template</button><button class="secondary" id="cancelTemplateEditBtn">Cancel</button></div>
+    <div aria-live="polite" class="status" id="templateStatus"></div>
+  </div>
+</div>
+<div class="panel"><div class="panel-heading"><div><h2>Your saved templates</h2><p>Use a template in Quick Send, edit it, or remove it.</p></div><button class="button-secondary" id="refreshTemplatesBtn">↻ Refresh</button></div>
+  <div class="upload-row"><select class="text-input" id="templateSelect" style="flex:1;min-width:220px"><option value="">Choose a saved template</option></select><button class="secondary" id="applyTemplateBtn">Use in Quick Send</button></div>
+  <div class="management-list" id="templateList"></div>
+</div>
+</section>
+<section class="page-view" id="page-reports">
+<div class="panel"><div class="panel-heading"><div><h2>Campaign performance</h2><p>Sending activity recorded by this application. SMTP acceptance does not confirm final delivery.</p></div><a class="button-secondary link-button" href="/api/analytics/export.csv">↓ Export CSV</a></div><button class="button-secondary" id="refreshAnalyticsBtn">↻ Refresh reports</button><div class="management-list" id="analyticsCampaigns"></div></div>
+<div class="panel"><div class="panel-heading"><div><h2>Recent send history</h2><p>Review recipient status, download logs, or resume and retry eligible runs.</p></div><button class="button-secondary" id="refreshHistoryBtn">↻ Refresh</button></div><div aria-live="polite" class="status" id="historyActionStatus"></div><div class="management-list" id="sendHistory"><p class="muted">Loading send history…</p></div></div>
+</section>
+<section class="page-view" id="page-settings">
+<div class="panel">
+  <div class="panel-heading"><div><h2>Application settings</h2><p>Manage email profiles, send controls and upload limits. Profile credentials are stored locally and never displayed.</p></div></div>
+  <form id="envSettingsForm" autocomplete="off">
+    <fieldset class="settings-config-group email-profile-manager">
+      <legend>Email profiles</legend>
+      <p class="field-help">Profiles keep SMTP and IMAP account settings together. Select the sending profile in Quick Send before reviewing recipients.</p>
+      <div class="form-grid">
+        <div><label for="emailProfileSelect">Edit profile</label><select class="text-input" id="emailProfileSelect"></select></div>
+        <div><label for="emailProfileName">Profile name</label><input class="text-input" id="emailProfileName" maxlength="80" type="text"></div>
+      </div>
+      <div class="button-row profile-actions">
+        <button class="button-secondary" id="addEmailProfileBtn" type="button">＋ Add profile</button>
+        <button class="button-secondary" id="setDefaultEmailProfileBtn" type="button">Set as default</button>
+        <button class="danger-outline" id="deleteEmailProfileBtn" type="button">Delete profile</button>
+        <span class="read-only-tag" id="defaultEmailProfileLabel"></span>
+      </div>
+    </fieldset>
+    <div class="settings-config-grid">
+      <fieldset class="settings-config-group">
+        <legend>Outgoing SMTP settings</legend>
+        <label for="smtpHost">SMTP host</label><input class="text-input" id="smtpHost" name="smtp_host" type="text">
+        <div class="form-grid">
+          <div><label for="smtpPort">SMTP port</label><input class="text-input" id="smtpPort" name="smtp_port" type="number" min="1" max="65535"></div>
+          <div class="settings-checkbox"><label><input id="smtpUseTls" name="smtp_use_tls" type="checkbox"> Use verified TLS (required)</label></div>
+        </div>
+        <label for="smtpUsername">SMTP username</label><input class="text-input" id="smtpUsername" name="smtp_username" type="text" autocomplete="off">
+        <label for="smtpPassword">SMTP password</label><input class="text-input" id="smtpPassword" name="smtp_password" type="password" autocomplete="new-password" placeholder="Leave blank to keep the saved password">
+        <p class="muted" id="smtpPasswordConfigured"></p>
+        <label class="settings-checkbox"><input id="clearSmtpPassword" name="clear_smtp_password" type="checkbox"> Clear saved SMTP password</label>
+        <label for="fromAddress">From address</label><input class="text-input" id="fromAddress" name="from_address" type="text">
+      </fieldset>
+      <fieldset class="settings-config-group">
+        <legend>Incoming IMAP settings</legend>
+        <label for="imapHost">IMAP host</label><input class="text-input" id="imapHost" name="imap_host" type="text">
+        <div class="form-grid">
+          <div><label for="imapPort">IMAP port</label><input class="text-input" id="imapPort" name="imap_port" type="number" min="1" max="65535"></div>
+          <div><label for="imapSecurity">IMAP security</label><select class="text-input" id="imapSecurity" name="imap_security"><option value="SSL_TLS">SSL/TLS</option></select></div>
+        </div>
+        <label for="imapUsername">IMAP username</label><input class="text-input" id="imapUsername" name="imap_username" type="text" autocomplete="off">
+        <label for="imapPassword">IMAP password</label><input class="text-input" id="imapPassword" name="imap_password" type="password" autocomplete="new-password" placeholder="Leave blank to keep the saved password">
+        <p class="muted" id="imapPasswordConfigured"></p>
+        <label class="settings-checkbox"><input id="clearImapPassword" name="clear_imap_password" type="checkbox"> Clear saved IMAP password</label>
+        <div class="form-grid">
+          <div><label for="imapMailbox">IMAP mailbox</label><input class="text-input" id="imapMailbox" name="imap_mailbox" type="text"></div>
+          <div><label for="imapPollSeconds">IMAP poll interval (seconds; minimum 30)</label><input class="text-input" id="imapPollSeconds" name="imap_poll_seconds" type="number" min="30"></div>
+        </div>
+      </fieldset>
+      <fieldset class="settings-config-group">
+        <legend>Sending controls and upload limits</legend>
+        <label for="sendDelaySeconds">Delay between emails (seconds)</label><input class="text-input" id="sendDelaySeconds" name="send_delay_seconds" type="number" min="0" step="0.1">
+        <label for="batchSize">Batch size</label><input class="text-input" id="batchSize" name="batch_size" type="number" min="1">
+        <label for="batchPauseSeconds">Pause between batches (seconds)</label><input class="text-input" id="batchPauseSeconds" name="batch_pause_seconds" type="number" min="0" step="0.1">
+        <label for="maxUploadMib">Maximum upload size</label>
+        <div class="input-with-unit"><input class="text-input" id="maxUploadMib" name="max_upload_mib" type="number" min="0.0000001" step="0.0000001"><span>MiB</span></div>
+        <p class="field-help">1 MiB = 1,048,576 bytes. Applies immediately after saving.</p>
+      </fieldset>
+    </div>
+    <button class="primary" id="saveEnvSettingsBtn" type="submit">Save settings</button>
+    <div aria-live="polite" class="status" id="settingsSaveStatus"></div>
+  </form>
+  <div class="settings-row"><div><strong>Data storage</strong><p>Email profiles, campaigns, templates, contacts and send history are stored in the local SQLite database. Campaign files are stored under <code>campaign_data/</code>.</p></div><span class="read-only-tag">Local storage</span></div>
+  <div class="settings-row"><div><strong>Automatic bounce monitoring</strong><p id="bounceMonitorDescription">Checks the configured mailbox for new bounce notifications without marking messages as read.</p><p id="bounceMonitorStatus" class="muted">Checking configuration…</p><div class="button-row"><button class="button-secondary" id="testBounceImapBtn">Test IMAP connection</button><button class="button-secondary" id="checkBounceNowBtn">Check inbox now</button></div></div><span class="read-only-tag" id="bounceMonitorBadge">Checking…</span></div>
+  <div class="settings-row"><div><strong>Quick Send</strong><p>CSV uploads are temporary unless explicitly saved as a campaign or contact group.</p></div><span class="read-only-tag">Available</span></div>
+</div>
+</section>
+</div>
+</main>
+</div>
+<div class="modal hidden" id="reviewModal"><div class="modal-content review-modal"><button class="close" id="closeReviewModal">×</button><h2>Recipient-wise final review</h2><div id="reviewSummary"></div><div id="reviewWarnings"></div><div class="table-wrap review-table-wrap"><table class="csv-table"><thead><tr><th>Row</th><th>Identifier</th><th>Recipient</th><th>Attachments</th></tr></thead><tbody id="reviewRows"></tbody></table></div><label class="confirm-line"><input id="confirmReview" type="checkbox"/> I have checked the recipients and their attachments.</label><button class="danger" disabled="" id="confirmReviewSend">Confirm and send emails</button></div></div>
+<div class="modal hidden" id="previewModal"><div class="modal-content"><button class="close" id="closeModal">×</button><h2>Email preview</h2><div class="tabs" id="previewTabs"></div><div id="previewContent"></div></div></div>
+<div class="modal hidden" id="historyDetailsModal" role="dialog" aria-modal="true" aria-labelledby="historyDetailsTitle"><div class="modal-content review-modal"><button class="close" id="closeHistoryDetailsModal" aria-label="Close">×</button><h2 id="historyDetailsTitle">Recipient details</h2><p class="muted" id="historyDetailsSummary"></p><div class="history-details-toolbar"><label for="historyDetailsSearch">Filter recipients</label><input class="text-input" id="historyDetailsSearch" type="search" placeholder="Search email, status, attempts or details"><span aria-live="polite" class="muted" id="historyDetailsResultCount"></span></div><div class="table-wrap review-table-wrap" id="historyDetailsTable"></div></div></div>
+<div class="modal hidden" id="confirmActionModal" role="alertdialog" aria-modal="true" aria-labelledby="confirmActionTitle" aria-describedby="confirmActionMessage"><div class="modal-content confirm-action-card"><button class="close" id="closeConfirmAction" type="button" aria-label="Close confirmation">×</button><div class="confirm-action-icon" aria-hidden="true">!</div><h2 id="confirmActionTitle">Confirm deletion</h2><p id="confirmActionMessage"></p><div class="confirm-action-buttons"><button class="secondary" id="cancelConfirmAction" type="button">Cancel</button><button class="confirm-action-delete" id="confirmActionButton" type="button">Delete</button></div></div></div>
+<script src="https://cdn.jsdelivr.net/npm/quill@1.3.7/dist/quill.min.js"></script><script src="{{ url_for('static', filename='app.js') }}"></script>
+</body></html>

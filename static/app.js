@@ -1,85 +1,692 @@
 let quill;
+let templateQuill;
+let contactCsvHeaders = [];
 let token = null;
 let rowCount = 0;
 let headers = [];
 let currentPreviews = [];
-let statusTimer = null;
+let currentJobId = null;
+let validated = false;
+let attachmentsDirty = false;
+let reviewBlocked = false;
+let currentCampaignId = null;
+let editingTemplateId = null;
+let historyDetailsRunId = null;
+let historyDetailsRecipients = [];
+let historyDetailsSortKey = "row";
+let historyDetailsSortDirection = "asc";
+let historyRunCards = new Map();
+let historyRunPolls = new Set();
+let historyStopRequests = new Set();
+let confirmActionResolve = null;
+let confirmActionOpener = null;
+let emailProfiles = [];
+let defaultEmailProfileId = "";
+let selectedEmailProfileId = "";
+let editingEmailProfileId = "";
+const MEBIBYTE = 1024 * 1024;
+
+const $ = id => document.getElementById(id);
 
 document.addEventListener("DOMContentLoaded", () => {
+  [
+    ["csvFile", "recipientCsvDropzone", "recipientCsvSelection"],
+    ["additionalCsvFile", "additionalCsvDropzone", "additionalCsvSelection"],
+    ["commonFiles", "commonFilesDropzone", "commonFilesSelection"],
+    ["archiveFiles", "archiveFilesDropzone", "archiveFilesSelection"]
+  ].forEach(([inputId, zoneId, selectionId]) => setupFilePicker(inputId, zoneId, selectionId));
+
   quill = new Quill("#editor", {
-    theme: "snow",
-    modules: { toolbar: "#toolbar" },
+    theme: "snow", modules: { toolbar: "#toolbar" },
     placeholder: "Write your email here..."
   });
-
-  document.getElementById("uploadBtn").onclick = uploadCsv;
-  document.getElementById("validateBtn").onclick = validate;
-  document.getElementById("previewBtn").onclick = preview;
-  document.getElementById("testBtn").onclick = testEmail;
-  document.getElementById("sendBtn").onclick = confirmSend;
-  document.getElementById("cancelBtn").onclick = cancelSend;
-  document.getElementById("closeModal").onclick = closeModal;
-
-  quill.on("text-change", () => {
-    document.getElementById("validation").innerHTML = "";
-    updateSummary();
+  templateQuill = new Quill("#templateEditor", {
+    theme: "snow", modules: { toolbar: "#templateToolbar" },
+    placeholder: "Write the reusable email message here..."
   });
-  document.getElementById("subject").addEventListener("input", updateSummary);
+
+  $("uploadBtn").onclick = () => uploadCsv();
+  $("additionalCsvFile").addEventListener("change", previewAdditionalCsvHeaders);
+  $("mergeAdditionalBtn").onclick = mergeAdditionalData;
+  $("processAttachmentsBtn").onclick = processAttachments;
+  $("clearAttachmentsBtn").onclick = clearAttachments;
+  $("validateBtn").onclick = validate;
+  $("previewBtn").onclick = preview;
+  $("testBtn").onclick = testEmail;
+  $("reviewBtn").onclick = openRecipientReview;
+  $("confirmReviewSend").onclick = sendEmails;
+  $("confirmReview").onchange = e => $("confirmReviewSend").disabled = !e.target.checked || reviewBlocked;
+  ["commonFiles", "archiveFiles"].forEach(id => $(id).addEventListener("change", () => {
+    attachmentsDirty = true;
+    invalidateValidation();
+    showStatus("attachmentStatus", "Files changed. Click Process attachments before reviewing recipients.", "warning");
+  }));
+  $("identifierColumn").addEventListener("change", () => {
+    if ($("archiveFiles").files.length) {
+      attachmentsDirty = true;
+      invalidateValidation();
+      showStatus("attachmentStatus", "Identifier changed. Reprocess the archive before reviewing recipients.", "warning");
+    }
+  });
+  $("cancelBtn").onclick = cancelSend;
+  $("pauseBtn").onclick = pauseSend;
+  $("resumeBtn").onclick = () => controlRun("resume");
+  $("retryBtn").onclick = () => controlRun("retry");
+  $("retrySelectedBtn").onclick = retrySelectedFailures;
+  $("closeModal").onclick = closeModal;
+  $("closeReviewModal").onclick = closeReviewModal;
+  $("closeHistoryDetailsModal").onclick = closeHistoryDetailsModal;
+  $("historyDetailsModal").addEventListener("click", event => {
+    if (event.target === $("historyDetailsModal")) closeHistoryDetailsModal();
+  });
+  $("closeConfirmAction").onclick = () => finishConfirmation(false);
+  $("cancelConfirmAction").onclick = () => finishConfirmation(false);
+  $("confirmActionButton").onclick = () => finishConfirmation(true);
+  $("confirmActionModal").addEventListener("click", event => {
+    if (event.target === $("confirmActionModal")) finishConfirmation(false);
+  });
+  document.addEventListener("keydown", event => {
+    const modal = $("confirmActionModal");
+    if (modal.classList.contains("hidden")) return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      finishConfirmation(false);
+    } else if (event.key === "Tab") {
+      const focusable = [...modal.querySelectorAll("button:not(:disabled)")];
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    }
+  });
+  $("historyDetailsSearch").addEventListener("input", renderHistoryRecipientDetails);
+  $("emailProfileSelect").addEventListener("change", () => renderEmailProfile($("emailProfileSelect").value));
+  $("testProfileSelect").addEventListener("change", event => selectSendingProfile(event.target.value));
+  $("sendProfileSelect").addEventListener("change", event => selectSendingProfile(event.target.value));
+  $("addEmailProfileBtn").onclick = addEmailProfile;
+  $("setDefaultEmailProfileBtn").onclick = setDefaultEmailProfile;
+  $("deleteEmailProfileBtn").onclick = deleteEmailProfile;
+
+  quill.on("text-change", invalidateValidation);
+  $("subject").addEventListener("input", invalidateValidation);
+
+  // Application navigation: the redesigned sidebar is a single-page workspace.
+  document.querySelectorAll("[data-page]").forEach(button => {
+    button.addEventListener("click", () => navigateTo(button.dataset.page));
+  });
+  document.querySelectorAll("[data-go]").forEach(button => {
+    button.addEventListener("click", () => navigateTo(button.dataset.go));
+  });
+  document.querySelectorAll("[data-step-target]").forEach((button, index) => {
+    button.addEventListener("click", () => showStep(index));
+  });
+  $("stepBack").onclick = () => showStep(Math.max(0, activeStep - 1));
+  $("stepNext").onclick = () => {
+    if (activeStep < 3) showStep(activeStep + 1);
+    else openRecipientReview();
+  };
+  $("mobileMenu").onclick = () => document.body.classList.toggle("sidebar-open");
+  window.addEventListener("hashchange", () => {
+    const page = location.hash.replace(/^#\/?/, "");
+    if (page && document.getElementById(`page-${page}`)) navigateTo(page, false);
+  });
+  $("saveCampaignBtn").onclick = saveCampaign;
+  $("refreshCampaignsBtn").onclick = loadCampaigns;
+  $("refreshHistoryBtn").onclick = loadSendHistory;
+  loadCampaigns();
+  loadSendHistory();
+  $("refreshTemplatesBtn").onclick = loadTemplates;
+  $("saveTemplateBtn").onclick = saveCurrentTemplate;
+  $("applyTemplateBtn").onclick = applySelectedTemplate;
+  $("newTemplateBtn").onclick = () => openTemplateEditor();
+  $("cancelTemplateEditBtn").onclick = closeTemplateEditor;
+  $("refreshContactsBtn").onclick = loadContactGroups;
+  $("previewContactsBtn").onclick = previewContactCsv;
+  $("importContactsBtn").onclick = importContactGroup;
+  $("contactCsv").addEventListener("change", () => {
+    contactCsvHeaders = [];
+    $("contactCsvMapping").classList.add("hidden");
+    showStatus("contactStatus", "Click Preview CSV to inspect the file before importing.", "");
+  });
+  $("refreshAnalyticsBtn").onclick = loadAnalytics;
+  $("envSettingsForm").addEventListener("submit", saveAppSettings);
+  loadEmailProfiles().catch(error => showStatus("settingsSaveStatus", error.message, "error"));
+  loadTemplates(); loadContactGroups(); loadAnalytics();
+  loadDashboardRecent();
+  $("testBounceImapBtn").onclick = testBounceImap;
+  $("checkBounceNowBtn").onclick = checkBounceInbox;
+  const initialPage = location.hash.replace(/^#\/?/, "");
+  if (initialPage && PAGE_META[initialPage]) navigateTo(initialPage, false);
+  else showStep(0);
 });
 
-function bodyHtml() {
-  return quill.root.innerHTML;
+const PAGE_META = {
+  dashboard: ["Dashboard", "A clear overview of your email activity."],
+  "quick-send": ["Quick Send", "Send a one-time email without saving a campaign or contact list."],
+  campaigns: ["Campaigns", "Reopen, duplicate and review previous email campaigns."],
+  contacts: ["Contacts & Groups", "Manage reusable recipient lists for any course or activity."],
+  templates: ["Email Templates", "Create and reuse consistent email messages."],
+  reports: ["Reports", "Review sending activity and campaign performance."],
+  settings: ["Settings", "Application configuration and operational information."]
+};
+let activeStep = 0;
+
+function navigateTo(page, updateHash = true) {
+  if (!PAGE_META[page]) return;
+  document.querySelectorAll(".page-view").forEach(view => view.classList.toggle("active", view.id === `page-${page}`));
+  document.querySelectorAll(".nav-item[data-page]").forEach(item => item.classList.toggle("active", item.dataset.page === page));
+  const [title, subtitle] = PAGE_META[page];
+  $("pageTitle").textContent = title;
+  $("pageCrumb").textContent = title;
+  $("pageSubtitle").textContent = subtitle;
+  $("sidebar").classList.remove("sidebar-open");
+  document.body.classList.remove("sidebar-open");
+  if (updateHash && location.hash !== `#${page}`) history.replaceState(null, "", `#${page}`);
+  if (page === "dashboard") { loadAnalytics(); loadDashboardRecent(); }
+  if (page === "campaigns") loadCampaigns();
+  if (page === "contacts") loadContactGroups();
+  if (page === "templates") loadTemplates();
+  if (page === "reports") { loadAnalytics(); loadSendHistory(); }
+  if (page === "settings") { loadAppSettings(); loadBounceMonitorStatus(); }
+  if (page === "quick-send") showStep(activeStep);
 }
 
-async function uploadCsv() {
-  const input = document.getElementById("csvFile");
-  if (!input.files.length) return showStatus("csvInfo", "Choose a CSV file first.", "error");
+async function loadBounceMonitorStatus() {
+  try {
+    const response = await fetch("/api/bounce-monitor/status");
+    const data = await response.json();
+    const configured = (data.profiles || []).filter(profile => profile.configured);
+    const running = configured.filter(profile => profile.running);
+    $("bounceMonitorBadge").textContent = running.length
+      ? `Monitoring ${running.length} profile${running.length === 1 ? "" : "s"}`
+      : (configured.length ? "Ready to start" : "Not configured");
+    $("bounceMonitorStatus").textContent = configured.length
+      ? configured.map(profile => `${profile.profile_name}: ${profile.host}:${profile.port} / ${profile.mailbox}; polls every ${profile.poll_seconds}s${profile.last_error ? `; last error: ${profile.last_error}` : ""}`).join(" · ")
+      : "Add IMAP credentials to an email profile to enable automatic bounce monitoring.";
+  } catch (error) {
+    $("bounceMonitorStatus").textContent = "Could not read bounce-monitor status.";
+  }
+}
 
-  const form = new FormData();
-  form.append("csv", input.files[0]);
+function updateProfileOptions(select, selectedId) {
+  select.innerHTML = "";
+  emailProfiles.forEach(profile => {
+    const option = document.createElement("option");
+    option.value = profile.id;
+    option.textContent = profile.id === defaultEmailProfileId ? `${profile.name} (default)` : profile.name;
+    select.append(option);
+  });
+  if (emailProfiles.some(profile => profile.id === selectedId)) select.value = selectedId;
+}
 
-  showStatus("csvInfo", "Uploading and reading CSV...", "");
-  const res = await fetch("/api/upload", {method: "POST", body: form});
-  const data = await res.json();
+function renderEmailProfile(profileId) {
+  const profile = emailProfiles.find(item => item.id === profileId);
+  if (!profile) return;
+  editingEmailProfileId = profile.id;
+  $("emailProfileSelect").value = profile.id;
+  $("emailProfileName").value = profile.name;
+  const fields = {
+    smtpHost: "smtp_host", smtpPort: "smtp_port", smtpUsername: "smtp_username", fromAddress: "from_address",
+    imapHost: "imap_host", imapPort: "imap_port", imapSecurity: "imap_security", imapUsername: "imap_username",
+    imapMailbox: "imap_mailbox", imapPollSeconds: "imap_poll_seconds"
+  };
+  Object.entries(fields).forEach(([id, key]) => { $(id).value = profile[key]; });
+  $("smtpUseTls").checked = Boolean(profile.smtp_use_tls);
+  $("smtpPassword").value = "";
+  $("imapPassword").value = "";
+  $("clearSmtpPassword").checked = false;
+  $("clearImapPassword").checked = false;
+  $("smtpPasswordConfigured").textContent = profile.smtp_password_set
+    ? "A password is saved. Leave this blank to keep it."
+    : "No password is saved.";
+  $("imapPasswordConfigured").textContent = profile.imap_password_set
+    ? "A password is saved. Leave this blank to keep it."
+    : "No password is saved.";
+  $("defaultEmailProfileLabel").textContent = profile.id === defaultEmailProfileId ? "Default for new sends" : "";
+  $("setDefaultEmailProfileBtn").disabled = profile.id === defaultEmailProfileId;
+  $("deleteEmailProfileBtn").disabled = emailProfiles.length <= 1;
+}
 
-  if (!res.ok) return showStatus("csvInfo", data.error || "Upload failed.", "error");
+function selectSendingProfile(profileId) {
+  if (!emailProfiles.some(profile => profile.id === profileId)) return;
+  selectedEmailProfileId = profileId;
+  $("sendProfileSelect").value = profileId;
+  $("testProfileSelect").value = profileId;
+}
 
-  token = data.token;
-  headers = data.headers;
-  rowCount = data.row_count;
+async function loadEmailProfiles(editorProfileId = editingEmailProfileId) {
+  const response = await fetch("/api/profiles");
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || "Could not load email profiles.");
+  emailProfiles = data.profiles || [];
+  defaultEmailProfileId = data.default_profile_id || "";
+  updateProfileOptions($("emailProfileSelect"), editorProfileId || defaultEmailProfileId);
+  const editorId = $("emailProfileSelect").value;
+  updateProfileOptions($("sendProfileSelect"), selectedEmailProfileId || defaultEmailProfileId);
+  updateProfileOptions($("testProfileSelect"), selectedEmailProfileId || defaultEmailProfileId);
+  selectSendingProfile($("sendProfileSelect").value);
+  renderEmailProfile(editorId);
+}
 
-  showStatus("csvInfo",
-    `✓ ${data.filename} loaded — ${rowCount} data row(s), ${headers.length} column(s).`,
-    "success"
-  );
+async function addEmailProfile() {
+  const button = $("addEmailProfileBtn");
+  button.disabled = true;
+  try {
+    const response = await fetch("/api/profiles", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({
+        name: $("emailProfileName").value.trim(),
+        clone_from_id: editingEmailProfileId
+      })
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || "Could not create an email profile.");
+    await loadEmailProfiles(data.profile.id);
+    showStatus("settingsSaveStatus", "Profile created from the selected profile. Change its account details and save.", "success");
+  } catch (error) {
+    showStatus("settingsSaveStatus", error.message, "error");
+  } finally {
+    button.disabled = false;
+  }
+}
 
-  renderCsvPreview(data.preview);
-  renderVariables();
-  populateTestRows();
+async function setDefaultEmailProfile() {
+  const profileId = $("emailProfileSelect").value;
+  try {
+    const response = await fetch(`/api/profiles/${encodeURIComponent(profileId)}/default`, {method: "PUT"});
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || "Could not set the default profile.");
+    defaultEmailProfileId = data.default_profile_id;
+    selectedEmailProfileId = defaultEmailProfileId;
+    await loadEmailProfiles(profileId);
+    showStatus("settingsSaveStatus", data.message, "success");
+  } catch (error) {
+    showStatus("settingsSaveStatus", error.message, "error");
+  }
+}
+
+async function deleteEmailProfile() {
+  const profile = emailProfiles.find(item => item.id === $("emailProfileSelect").value);
+  if (!profile || !await confirmAction("Delete email profile?", `Delete “${profile.name}”? Existing send history will remain.`)) return;
+  try {
+    const response = await fetch(`/api/profiles/${encodeURIComponent(profile.id)}`, {method: "DELETE"});
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || "Could not delete the email profile.");
+    selectedEmailProfileId = data.default_profile_id;
+    await loadEmailProfiles(data.default_profile_id);
+    await loadBounceMonitorStatus();
+    showStatus("settingsSaveStatus", data.message, "success");
+  } catch (error) {
+    showStatus("settingsSaveStatus", error.message, "error");
+  }
+}
+
+async function loadAppSettings() {
+  try {
+    const response = await fetch("/api/settings");
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || "Could not load application settings.");
+    const settings = data.settings;
+    await loadEmailProfiles();
+    const fields = {sendDelaySeconds: "send_delay_seconds", batchSize: "batch_size", batchPauseSeconds: "batch_pause_seconds"};
+    Object.entries(fields).forEach(([id, key]) => { $(id).value = settings[key]; });
+    const uploadSizeMib = Number(settings.max_upload_bytes) / MEBIBYTE;
+    $("maxUploadMib").value = Number.isFinite(uploadSizeMib) ? String(Number(uploadSizeMib.toFixed(7))) : "";
+  } catch (error) {
+    showStatus("settingsSaveStatus", error.message, "error");
+  }
+}
+
+async function saveAppSettings(event) {
+  event.preventDefault();
+  const button = $("saveEnvSettingsBtn");
+  button.disabled = true;
+  button.textContent = "Saving…";
+  showStatus("settingsSaveStatus", "Saving application settings…", "");
+  let profileSaved = false;
+  const profilePayload = {
+    name: $("emailProfileName").value,
+    smtp_host: $("smtpHost").value, smtp_port: $("smtpPort").value,
+    smtp_use_tls: $("smtpUseTls").checked, smtp_username: $("smtpUsername").value,
+    smtp_password: $("smtpPassword").value, clear_smtp_password: $("clearSmtpPassword").checked,
+    from_address: $("fromAddress").value, imap_host: $("imapHost").value,
+    imap_port: $("imapPort").value, imap_security: $("imapSecurity").value,
+    imap_username: $("imapUsername").value, imap_password: $("imapPassword").value,
+    clear_imap_password: $("clearImapPassword").checked, imap_mailbox: $("imapMailbox").value,
+    imap_poll_seconds: $("imapPollSeconds").value
+  };
+  const settingsPayload = {
+    send_delay_seconds: $("sendDelaySeconds").value,
+    batch_size: $("batchSize").value, batch_pause_seconds: $("batchPauseSeconds").value,
+    max_upload_bytes: String(Math.round(Number($("maxUploadMib").value) * MEBIBYTE))
+  };
+  try {
+    const profileResponse = await fetch(`/api/profiles/${encodeURIComponent(editingEmailProfileId)}`, {
+      method: "PUT", headers: {"Content-Type": "application/json"}, body: JSON.stringify(profilePayload)
+    });
+    const profileData = await profileResponse.json();
+    if (!profileResponse.ok) throw new Error(profileData.error || "Could not save the email profile.");
+    profileSaved = true;
+    const response = await fetch("/api/settings", {
+      method: "PUT", headers: {"Content-Type": "application/json"}, body: JSON.stringify(settingsPayload)
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || "Could not save sending controls.");
+    await loadAppSettings();
+    await loadBounceMonitorStatus();
+    showStatus("settingsSaveStatus", "Email profile and sending controls saved.", "success");
+  } catch (error) {
+    showStatus("settingsSaveStatus", profileSaved
+      ? `Email profile saved, but sending controls could not be saved: ${error.message}`
+      : error.message, "error");
+  } finally {
+    button.disabled = false;
+    button.textContent = "Save settings";
+  }
+}
+
+async function testBounceImap() {
+  const button = $("testBounceImapBtn"); button.disabled = true; button.textContent = "Testing…";
+  try {
+    const response = await fetch("/api/bounce-monitor/test", {
+      method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({profile_id: editingEmailProfileId})
+    });
+    const data = await response.json();
+    showStatus("bounceMonitorStatus", data.message || data.error, response.ok ? "success" : "error");
+  } catch (error) { showStatus("bounceMonitorStatus", error.message, "error"); }
+  finally { button.disabled = false; button.textContent = "Test IMAP connection"; loadBounceMonitorStatus(); }
+}
+
+async function checkBounceInbox() {
+  const button = $("checkBounceNowBtn"); button.disabled = true; button.textContent = "Checking…";
+  try {
+    const response = await fetch("/api/bounce-monitor/check-now", {
+      method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({profile_id: editingEmailProfileId})
+    });
+    const data = await response.json();
+    showStatus("bounceMonitorStatus", data.message || data.error, response.ok ? "success" : "error");
+  } catch (error) { showStatus("bounceMonitorStatus", error.message, "error"); }
+  finally { button.disabled = false; button.textContent = "Check inbox now"; loadBounceMonitorStatus(); }
+}
+
+function showStep(index) {
+  activeStep = Math.max(0, Math.min(3, Number(index) || 0));
+  const names = ["recipients", "attachments", "compose", "send"];
+  document.querySelectorAll(".step-section").forEach((section, i) => section.classList.toggle("active", i === activeStep));
+  document.querySelectorAll(".step-link").forEach((link, i) => {
+    link.classList.toggle("active", i === activeStep);
+    link.classList.toggle("complete", i < activeStep);
+    link.setAttribute("aria-current", i === activeStep ? "step" : "false");
+  });
+  $("stepBack").disabled = activeStep === 0;
+  $("stepNext").textContent = activeStep === 3 ? "Review recipients →" : "Continue →";
+  if (activeStep === 3) updateSummary();
+}
+
+function renderRetryState(area, heading, message, retry) {
+  area.innerHTML = `<div class="dashboard-state dashboard-state-error" role="status"><span aria-hidden="true" class="dashboard-state-icon">!</span><div><strong>${escapeHtml(heading)}</strong><p>${escapeHtml(message)}</p><button class="text-button" type="button">Try again</button></div></div>`;
+  area.querySelector("button").addEventListener("click", retry);
+}
+
+function createDownloadLink(href, label) {
+  const link = document.createElement("a");
+  link.href = href;
+  link.className = "download-link";
+  const icon = document.createElement("span");
+  icon.className = "download-link-icon";
+  icon.textContent = "↓";
+  icon.setAttribute("aria-hidden", "true");
+  const text = document.createElement("span");
+  text.textContent = label;
+  link.append(icon, text);
+  return link;
+}
+
+async function loadDashboardRecent() {
+  const area = $("dashboardRecent");
+  if (!area) return;
+  area.innerHTML = '<div aria-label="Loading recent activity" class="dashboard-state dashboard-state-loading" role="status"><span></span><span></span><span></span></div>';
+  try {
+    const response = await fetch("/api/history");
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || "Could not load recent activity.");
+    area.innerHTML = "";
+    const runs = (data.runs || []).slice(0, 5);
+    if (!runs.length) {
+      area.innerHTML = '<div class="dashboard-state"><span aria-hidden="true" class="dashboard-state-icon">↗</span><div><strong>No sending activity yet</strong><p>Your recent email runs will appear here.</p></div></div>';
+      return;
+    }
+    runs.forEach(run => {
+      const item = document.createElement("div"); item.className = "management-item";
+      const main = document.createElement("div"); main.className = "management-item-main";
+      const title = document.createElement("strong"); title.textContent = historyRunTitle(run);
+      const state = createStatusBadge(run.status, humanRunStatus(run.status));
+      const meta = document.createElement("div"); meta.className = "management-item-meta";
+      meta.textContent = `${new Date(run.started_at).toLocaleString()} · ${run.sent || 0} accepted · ${run.bounced || 0} bounced · ${run.failed || 0} failed${run.profile_name ? ` · via ${run.profile_name}` : ""}`;
+      main.append(title, state, meta); item.append(main); area.append(item);
+    });
+  } catch (error) {
+    renderRetryState(area, "Recent activity couldn’t load", error.message, loadDashboardRecent);
+  }
+}
+
+function bodyHtml() { return quill.root.innerHTML; }
+
+function formatFileSize(bytes) {
+  if (bytes < 1000) return `${bytes} B`;
+  if (bytes < 1000000) return `${(bytes / 1000).toFixed(1)} KB`;
+  return `${(bytes / 1000000).toFixed(1)} MB`;
+}
+
+function setupFilePicker(inputId, zoneId, selectionId) {
+  const input = $(inputId);
+  const zone = $(zoneId);
+  const browseButton = zone.querySelector(`[data-file-trigger="${inputId}"]`);
+  browseButton.addEventListener("click", () => input.click());
+  input.addEventListener("change", () => renderFileSelection(inputId, selectionId));
+  ["dragenter", "dragover"].forEach(type => zone.addEventListener(type, event => {
+    event.preventDefault();
+    zone.classList.add("is-dragging");
+  }));
+  ["dragleave", "drop"].forEach(type => zone.addEventListener(type, event => {
+    event.preventDefault();
+    if (type === "dragleave" && zone.contains(event.relatedTarget)) return;
+    if (type === "drop" && event.dataTransfer?.files.length) {
+      input.files = event.dataTransfer.files;
+      input.dispatchEvent(new Event("change", {bubbles: true}));
+    }
+    zone.classList.remove("is-dragging");
+  }));
+  renderFileSelection(inputId, selectionId);
+}
+
+function renderFileSelection(inputId, selectionId) {
+  const files = Array.from($(inputId).files);
+  const selection = $(selectionId);
+  selection.replaceChildren();
+  selection.classList.toggle("hidden", files.length === 0);
+  if (!files.length) return;
+
+  const icon = document.createElement("span");
+  icon.className = "file-selection-icon";
+  icon.textContent = "✓";
+  icon.setAttribute("aria-hidden", "true");
+  const copy = document.createElement("span");
+  copy.className = "file-selection-copy";
+  const title = document.createElement("strong");
+  title.textContent = files.length === 1 ? files[0].name : `${files.length} files selected`;
+  const detail = document.createElement("small");
+  detail.textContent = files.length === 1
+    ? formatFileSize(files[0].size)
+    : `${files.map(file => file.name).join(", ")} · ${formatFileSize(files.reduce((total, file) => total + file.size, 0))} total`;
+  copy.append(title, detail);
+  selection.append(icon, copy);
+}
+
+function invalidateValidation() {
+  validated = false;
+  if (!$("reviewModal").classList.contains("hidden")) closeReviewModal();
+  $("validation").innerHTML = "";
+  $("reviewBtn").disabled = true;
   updateSummary();
 }
 
-function renderCsvPreview(rows) {
-  const area = document.getElementById("csvPreview");
-  if (!rows.length) {
-    area.innerHTML = "<p class='warning'>The CSV has headers but no data rows.</p>";
-    return;
+async function uploadCsv({fromContactGroup = false} = {}) {
+  const input = $("csvFile");
+  if (!input.files.length) return showStatus("csvInfo", "Choose a CSV file first.", "error");
+  const form = new FormData();
+  form.append("csv", input.files[0]);
+  const button = $("uploadBtn");
+  button.disabled = true;
+  button.textContent = "Uploading…";
+  showStatus("csvInfo", "Uploading and reading CSV...", "");
+  try {
+    const res = await fetch("/api/upload", {method: "POST", body: form});
+    const data = await res.json();
+    if (!res.ok) return showStatus("csvInfo", data.error || "Upload failed.", "error");
+    token = data.token;
+    currentCampaignId = null;
+    $("campaignName").value = "";
+    $("saveCampaignBtn").disabled = false;
+    $("commonFiles").value = "";
+    $("archiveFiles").value = "";
+    renderFileSelection("commonFiles", "commonFilesSelection");
+    renderFileSelection("archiveFiles", "archiveFilesSelection");
+    $("attachmentReport").innerHTML = "";
+    $("attachmentStatus").innerHTML = "";
+    headers = data.headers;
+    rowCount = data.row_count;
+    resetAdditionalRecipientData(fromContactGroup);
+    populateAdditionalBaseKeys();
+    showStatus("csvInfo", `✓ ${data.filename} loaded — ${rowCount} data row(s), ${headers.length} column(s).`, "success");
+    renderCsvPreview(data.preview);
+    renderVariables();
+    populateTestRows();
+    populateIdentifierColumns();
+    attachmentsDirty = false;
+    $("processAttachmentsBtn").disabled = false;
+    $("clearAttachmentsBtn").disabled = false;
+    $("reviewBtn").disabled = true;
+    updateSummary();
+  } catch (err) {
+    showStatus("csvInfo", `Upload failed: ${err.message}`, "error");
+  } finally {
+    button.disabled = false;
+    button.textContent = "Upload recipients";
   }
+}
 
-  let html = "<h3>First " + rows.length + " row(s) for reference</h3><div class='table-wrap'><table class='csv-table'><thead><tr>";
+function resetAdditionalRecipientData(showPanel) {
+  $("additionalRecipientDataPanel").classList.toggle("hidden", !showPanel);
+  $("additionalCsvFile").value = "";
+  renderFileSelection("additionalCsvFile", "additionalCsvSelection");
+  $("additionalExtraKey").innerHTML = '<option value="">Choose additional CSV first</option>';
+  $("additionalExtraKey").disabled = true;
+  $("mergeAdditionalBtn").disabled = true;
+  $("additionalDataReport").innerHTML = "";
+  $("additionalDataStatus").innerHTML = "";
+}
+
+function populateIdentifierColumns() {
+  const select = $("identifierColumn");
+  select.innerHTML = "";
+  const preferred = ["RollNumber", "Roll Number", "Roll No", "RollNo", "ApplicationNumber", "Application Number", "CandidateID", "Candidate ID", "ID"];
+  const sorted = [...headers].sort((a, b) => {
+    const ai = preferred.findIndex(x => x.toLowerCase() === a.toLowerCase());
+    const bi = preferred.findIndex(x => x.toLowerCase() === b.toLowerCase());
+    return (ai < 0 ? 999 : ai) - (bi < 0 ? 999 : bi);
+  });
+  sorted.forEach(h => {
+    const option = document.createElement("option");
+    option.value = h;
+    option.textContent = h;
+    select.appendChild(option);
+  });
+  const best = preferred.find(p => headers.some(h => h.toLowerCase() === p.toLowerCase()));
+  if (best) select.value = headers.find(h => h.toLowerCase() === best.toLowerCase());
+  select.disabled = false;
+}
+
+function populateAdditionalBaseKeys() {
+  const select = $("additionalBaseKey");
+  select.innerHTML = "";
+  const preferred = ["Roll", "RollNumber", "Roll Number", "Roll No", "ApplicationNumber", "Application Number", "CandidateID", "Candidate ID", "Email", "Email Address", "ID"];
+  const sorted = [...headers].sort((a,b) => {
+    const ai = preferred.findIndex(x => x.toLowerCase() === a.toLowerCase());
+    const bi = preferred.findIndex(x => x.toLowerCase() === b.toLowerCase());
+    return (ai < 0 ? 999 : ai) - (bi < 0 ? 999 : bi);
+  });
+  sorted.forEach(h => { const o=document.createElement("option"); o.value=h; o.textContent=h; select.append(o); });
+  const best = preferred.find(p => headers.some(h => h.toLowerCase() === p.toLowerCase()));
+  if (best) select.value = headers.find(h => h.toLowerCase() === best.toLowerCase());
+  select.disabled = !headers.length;
+}
+
+async function previewAdditionalCsvHeaders() {
+  const file = $("additionalCsvFile").files[0];
+  const extra = $("additionalExtraKey"); extra.innerHTML = "";
+  if (!file) { extra.disabled = true; $("mergeAdditionalBtn").disabled = true; return; }
+  const form = new FormData(); form.append("csv", file);
+  showStatus("additionalDataStatus", "Reading additional CSV…", "");
+  try {
+    const res = await fetch("/api/contact-groups/preview", {method:"POST", body:form});
+    const data = await res.json(); if (!res.ok) throw new Error(data.error || "Could not read CSV.");
+    (data.headers || []).forEach(h => { const o=document.createElement("option"); o.value=h; o.textContent=h; extra.append(o); });
+    const preferred = [$("additionalBaseKey").value, "Roll", "RollNumber", "Roll Number", "ApplicationNumber", "Application Number", "CandidateID", "Candidate ID", "Email"];
+    const best = preferred.find(p => data.headers.some(h => h.toLowerCase() === String(p).toLowerCase()));
+    if (best) extra.value = data.headers.find(h => h.toLowerCase() === String(best).toLowerCase());
+    extra.disabled = false; $("mergeAdditionalBtn").disabled = !token;
+    showStatus("additionalDataStatus", `${data.total} additional row(s) found. Choose the matching column, then merge.`, "success");
+  } catch (err) { showStatus("additionalDataStatus", err.message, "error"); }
+}
+
+async function mergeAdditionalData() {
+  if (!token) return showStatus("additionalDataStatus", "Upload a recipient CSV or load a saved contact group first.", "error");
+  const file = $("additionalCsvFile").files[0];
+  if (!file) return showStatus("additionalDataStatus", "Choose an additional CSV file first.", "error");
+  if (!$("additionalBaseKey").value || !$("additionalExtraKey").value) return showStatus("additionalDataStatus", "Choose the matching column in both CSV files.", "error");
+  const form = new FormData(); form.append("token", token); form.append("csv", file);
+  form.append("base_key", $("additionalBaseKey").value); form.append("extra_key", $("additionalExtraKey").value);
+  const button = $("mergeAdditionalBtn"); button.disabled = true;
+  showStatus("additionalDataStatus", "Matching records and merging additional information…", "");
+  try {
+    const res = await fetch("/api/additional-data", {method:"POST", body:form});
+    const data = await res.json(); if (!res.ok) throw new Error(data.error || "Could not merge additional data.");
+    const previousAttachmentKey = $("identifierColumn").value;
+    headers = data.headers; rowCount = data.row_count;
+    renderCsvPreview(data.preview); renderVariables(); populateTestRows(); populateIdentifierColumns(); populateAdditionalBaseKeys();
+    if (headers.includes(previousAttachmentKey)) $("identifierColumn").value = previousAttachmentKey;
+    const r = data.report;
+    let html = `<div class="merge-result"><strong>Additional data merged.</strong><div class="merge-stats"><span><b>${r.matched}</b> matched</span><span><b>${r.missing_count}</b> recipients without a matching record</span><span><b>${r.extra_record_count}</b> extra CSV records</span></div><p>Added columns: ${r.columns_added.map(escapeHtml).join(", ") || "None"}</p>`;
+    if (r.missing_count) html += `<div class="warning">Some recipients have no matching additional record. If your email uses a blank field, validation will identify those recipients.</div>`;
+    if (r.extra_record_count) html += `<p class="help-text">Some rows in the additional CSV did not match any recipient. They were not used.</p>`;
+    html += `</div>`; $("additionalDataReport").innerHTML = html;
+    showStatus("additionalDataStatus", `Merged ${r.matched} of ${r.recipient_count} recipients using ${r.base_key} ↔ ${r.additional_key}.`, r.missing_count ? "warning" : "success");
+    invalidateValidation(); updateSummary();
+  } catch (err) { showStatus("additionalDataStatus", err.message, "error"); }
+  finally { button.disabled = false; }
+}
+
+function renderCsvPreview(rows) {
+  const area = $("csvPreview");
+  if (!rows.length) { area.innerHTML = "<p class='warning'>The CSV has headers but no data rows.</p>"; return; }
+  let html = `<h3>First ${rows.length} row(s) for reference</h3><div class="table-wrap"><table class="csv-table"><thead><tr>`;
   headers.forEach(h => html += `<th>${escapeHtml(h)}</th>`);
   html += "</tr></thead><tbody>";
-  rows.forEach(row => {
-    html += "<tr>";
-    headers.forEach(h => html += `<td>${escapeHtml(row[h] || "")}</td>`);
-    html += "</tr>";
-  });
-  html += "</tbody></table></div>";
-  area.innerHTML = html;
+  rows.forEach(row => { html += "<tr>"; headers.forEach(h => html += `<td>${escapeHtml(row[h] || "")}</td>`); html += "</tr>"; });
+  area.innerHTML = html + "</tbody></table></div>";
 }
 
 function renderVariables() {
-  const area = document.getElementById("variables");
+  const area = $("variables");
   area.innerHTML = "";
   headers.forEach(h => {
     if (!h) return;
@@ -90,21 +697,20 @@ function renderVariables() {
     span.onclick = () => insertVariable(h);
     area.appendChild(span);
   });
-  document.getElementById("variableHint").textContent =
-    "Click a variable to insert it at the cursor.";
+  $("variableHint").textContent = "Click a variable to insert it at the cursor.";
 }
 
 function insertVariable(name) {
   const range = quill.getSelection(true);
   const text = `{{${name}}}`;
-  quill.insertText(range ? range.index : quill.getLength() - 1, text);
-  quill.setSelection((range ? range.index : quill.getLength() - 1) + text.length);
+  const index = range ? range.index : quill.getLength() - 1;
+  quill.insertText(index, text);
+  quill.setSelection(index + text.length);
 }
 
 function populateTestRows() {
-  const select = document.getElementById("testRow");
+  const select = $("testRow");
   select.innerHTML = "";
-  Math.min(rowCount, 10);
   for (let i = 0; i < Math.min(rowCount, 10); i++) {
     const opt = document.createElement("option");
     opt.value = i;
@@ -113,56 +719,103 @@ function populateTestRows() {
   }
 }
 
+async function processAttachments() {
+  if (!token) return showStatus("attachmentStatus", "Upload a CSV first.", "error");
+  const archives = [...$("archiveFiles").files];
+  const common = [...$("commonFiles").files];
+  if (!archives.length && !common.length) return showStatus("attachmentStatus", "Choose at least one common file or archive.", "warning");
+  const form = new FormData();
+  form.append("token", token);
+  form.append("identifier_column", $("identifierColumn").value || "");
+  archives.forEach(f => form.append("archives", f));
+  common.forEach(f => form.append("common_files", f));
+  showStatus("attachmentStatus", "Processing files and matching recipients...", "");
+  try {
+    const res = await fetch("/api/attachments", {method: "POST", body: form});
+    const data = await res.json();
+    if (!res.ok) return showStatus("attachmentStatus", data.error || "Attachment processing failed.", "error");
+    showStatus("attachmentStatus", `✓ ${data.common_count} common file(s), ${data.personalised_file_count} personalised file(s), matched to ${data.matched_recipients} recipient(s).`, "success");
+    renderAttachmentReport(data);
+    attachmentsDirty = false;
+    invalidateValidation();
+  } catch (err) {
+    showStatus("attachmentStatus", `Attachment processing failed: ${err.message}`, "error");
+  }
+}
+
+async function clearAttachments() {
+  if (!token) return;
+  const form = new FormData();
+  form.append("token", token);
+  form.append("identifier_column", $("identifierColumn").value || "");
+  const res = await fetch("/api/attachments", {method: "POST", body: form});
+  const data = await res.json();
+  if (!res.ok) return showStatus("attachmentStatus", data.error, "error");
+  $("commonFiles").value = "";
+  $("archiveFiles").value = "";
+  renderFileSelection("commonFiles", "commonFilesSelection");
+  renderFileSelection("archiveFiles", "archiveFilesSelection");
+  $("attachmentReport").innerHTML = "";
+  attachmentsDirty = false;
+  showStatus("attachmentStatus", "Attachments cleared. Emails will be sent without attachments.", "success");
+  invalidateValidation();
+}
+
+function renderAttachmentReport(data) {
+  let html = `<div class="attachment-summary"><strong>Attachment check</strong><ul>`;
+  html += `<li>${data.common_count} common attachment(s)</li>`;
+  html += `<li>${data.personalised_file_count} file(s) found in archives</li>`;
+  html += `<li>${data.matched_recipients} recipient(s) have personalised attachments</li>`;
+  html += `<li>${data.recipients_without_personalised_attachment} recipient(s) have no personalised attachment</li>`;
+  html += `</ul></div>`;
+  if (data.unmatched.length) html += `<div class="warning"><strong>Unmatched archive files (${data.unmatched.length}):</strong><br>${data.unmatched.map(escapeHtml).join(", ")}</div>`;
+  if (data.ambiguous.length) html += `<div class="error"><strong>Ambiguous matches:</strong><br>${data.ambiguous.map(x => `${escapeHtml(x.filename)} (CSV rows ${x.rows.join(", ")})`).join("<br>")}</div>`;
+  $("attachmentReport").innerHTML = html;
+}
+
 async function validate() {
   if (!token) return showValidation("Upload a CSV first.", "error");
-
+  if (attachmentsDirty) return showValidation("You changed attachment files or the identifier column. Process attachments before validating.", "error");
   const res = await fetch("/api/validate", {
-    method: "POST",
-    headers: {"Content-Type": "application/json"},
-    body: JSON.stringify({
-      token, body: bodyHtml(), subject: document.getElementById("subject").value
-    })
+    method: "POST", headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({token, body: bodyHtml(), subject: $("subject").value})
   });
   const data = await res.json();
-
   if (!res.ok) return showValidation(data.error || "Validation failed.", "error");
-
-  let messages = [];
+  const messages = [];
   if (!data.subject_present) messages.push("Subject is blank.");
-  if (data.missing_variables.length)
-    messages.push("Unknown variables: " + data.missing_variables.join(", "));
-  if (data.empty_email_count)
-    messages.push(`${data.empty_email_count} row(s) have a blank Email field.`);
-
+  if (data.missing_variables.length) messages.push("Unknown variables: " + data.missing_variables.join(", "));
+  if (data.missing_value_count) {
+    const examples = (data.missing_values || []).slice(0, 5).map(x => `${x.email || `row ${x.row}`} – ${x.field}`).join("; ");
+    messages.push(`${data.missing_value_count} recipient field value(s) are blank for variables used in the email. Examples: ${examples}. Check the additional CSV and recipient data.`);
+  }
+  if (data.empty_email_count) messages.push(`${data.empty_email_count} row(s) have a blank Email field.`);
   if (!messages.length) {
-    showValidation(`✓ Valid. ${data.row_count} email(s) ready to send.`, "success");
-    document.getElementById("sendBtn").disabled = false;
+    validated = true;
+    showValidation(`✓ Valid. ${data.row_count} email(s) ready for recipient review.`, "success");
+    $("reviewBtn").disabled = false;
   } else {
+    validated = false;
     showValidation("⚠ " + messages.join("<br>"), "error");
-    document.getElementById("sendBtn").disabled = true;
+    $("reviewBtn").disabled = true;
   }
   updateSummary();
 }
 
 async function preview() {
   if (!token) return showValidation("Upload a CSV first.", "error");
-
   const res = await fetch("/api/preview", {
-    method: "POST",
-    headers: {"Content-Type": "application/json"},
-    body: JSON.stringify({
-      token, body: bodyHtml(), subject: document.getElementById("subject").value
-    })
+    method: "POST", headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({token, body: bodyHtml(), subject: $("subject").value})
   });
   const data = await res.json();
   if (!res.ok) return showValidation(data.error, "error");
-
   currentPreviews = data.previews;
   renderPreviewModal();
 }
 
 function renderPreviewModal() {
-  const tabs = document.getElementById("previewTabs");
+  const tabs = $("previewTabs");
   tabs.innerHTML = "";
   currentPreviews.forEach((p, i) => {
     const b = document.createElement("button");
@@ -172,151 +825,846 @@ function renderPreviewModal() {
     tabs.appendChild(b);
   });
   showPreview(0);
-  document.getElementById("previewModal").classList.remove("hidden");
+  $("previewModal").classList.remove("hidden");
 }
 
 function showPreview(index) {
   document.querySelectorAll(".tab").forEach((b, i) => b.classList.toggle("active", i === index));
   const p = currentPreviews[index];
-  document.getElementById("previewContent").innerHTML = `
-    <div class="preview-box">
-      <div class="preview-meta">
-        <strong>To:</strong> ${escapeHtml(p.to)}<br>
-        <strong>Subject:</strong> ${escapeHtml(p.subject)}
-      </div>
-      <div>${p.body}</div>
-    </div>`;
+  const box = document.createElement("div");
+  box.className = "preview-box";
+  const meta = document.createElement("div");
+  meta.className = "preview-meta";
+  meta.innerHTML = `<strong>To:</strong> ${escapeHtml(p.to)}<br><strong>Subject:</strong> ${escapeHtml(p.subject)}`;
+  const frame = document.createElement("iframe");
+  frame.className = "email-preview-frame";
+  frame.title = "Email body preview";
+  frame.setAttribute("sandbox", "");
+  frame.referrerPolicy = "no-referrer";
+  frame.srcdoc = `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:"></head><body style="font-family:Arial,sans-serif;color:#202124">${p.body}</body></html>`;
+  box.append(meta, frame);
+  $("previewContent").replaceChildren(box);
 }
-
-function closeModal() {
-  document.getElementById("previewModal").classList.add("hidden");
-}
+function closeModal() { $("previewModal").classList.add("hidden"); }
+function closeReviewModal() { $("reviewModal").classList.add("hidden"); }
 
 async function testEmail() {
   if (!token) return showStatus("testResult", "Upload a CSV first.", "error");
-
-  const address = document.getElementById("testAddress").value.trim();
+  if (attachmentsDirty) return showStatus("testResult", "Process the changed attachments before sending a test email.", "error");
+  const address = $("testAddress").value.trim();
   if (!address) return showStatus("testResult", "Enter your test email address.", "error");
-
   showStatus("testResult", "Sending test email...", "");
   const res = await fetch("/api/test-email", {
-    method: "POST",
-    headers: {"Content-Type": "application/json"},
-    body: JSON.stringify({
-      token,
-      body: bodyHtml(),
-      subject: document.getElementById("subject").value,
-      test_address: address,
-      row_index: Number(document.getElementById("testRow").value || 0)
-    })
+    method: "POST", headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({token, body: bodyHtml(), subject: $("subject").value,
+      test_address: address, row_index: Number($("testRow").value || 0), profile_id: selectedEmailProfileId})
   });
   const data = await res.json();
-  showStatus("testResult", res.ok ? "✓ " + data.message : "✗ " + data.error,
-             res.ok ? "success" : "error");
+  showStatus("testResult", res.ok ? "✓ " + data.message : "✗ " + data.error, res.ok ? "success" : "error");
 }
 
-async function confirmSend() {
-  const validation = await fetch("/api/validate", {
-    method: "POST",
-    headers: {"Content-Type": "application/json"},
-    body: JSON.stringify({
-      token, body: bodyHtml(), subject: document.getElementById("subject").value
-    })
-  });
-  const v = await validation.json();
-  if (!validation.ok || !v.valid) {
-    showValidation("Please fix the validation errors before sending.", "error");
-    if (v.missing_variables?.length)
-      showValidation("Unknown variables: " + v.missing_variables.join(", "), "error");
-    return;
+async function openRecipientReview() {
+  if (!validated) return showValidation("Validate the email before reviewing recipients.", "error");
+  const sendingProfile = emailProfiles.find(profile => profile.id === selectedEmailProfileId);
+  if (!sendingProfile) return showValidation("Select a sending profile before reviewing recipients.", "error");
+  const res = await fetch(`/api/review/${token}`);
+  const data = await res.json();
+  if (!res.ok) return showValidation(data.error || "Could not load recipient review.", "error");
+  reviewBlocked = data.ambiguous.length > 0;
+  if (reviewBlocked) {
+    $("reviewWarnings").innerHTML = `<div class="error"><strong>Sending is blocked:</strong> duplicate identifiers make these attachments ambiguous.<br>${data.ambiguous.map(x => escapeHtml(x.filename)).join(", ")}</div>`;
+    $("confirmReviewSend").disabled = true;
+  } else {
+    $("reviewWarnings").innerHTML = "";
   }
+  const common = data.common_attachments.length ? data.common_attachments.map(escapeHtml).join(", ") : "None";
+  $("reviewSummary").innerHTML = `<p><strong>Sending profile:</strong> ${escapeHtml(sendingProfile.name)} (${escapeHtml(sendingProfile.from_address || sendingProfile.smtp_username)})</p><p><strong>${data.recipient_count}</strong> recipients · <strong>${data.common_attachments.length}</strong> common attachment(s) · <strong>${data.personalised_file_count}</strong> personalised file(s)</p><p class="help-text">Common files: ${common}</p>`;
+  if (data.unmatched.length) {
+    $("reviewWarnings").innerHTML += `<div class="warning"><strong>Unmatched files (${data.unmatched.length})</strong>: ${data.unmatched.map(escapeHtml).join(", ")}. These files will not be sent.</div>`;
+  }
+  const tbody = $("reviewRows");
+  tbody.innerHTML = "";
+  data.recipients.forEach(r => {
+    const tr = document.createElement("tr");
+    const attachmentText = r.attachments.length ? r.attachments.map(escapeHtml).join("<br>") : "<span class='muted'>No attachments</span>";
+    tr.innerHTML = `<td>${r.row_number}</td><td>${escapeHtml(r.identifier || "—")}</td><td>${escapeHtml(r.name || r.email)}<br><span class="muted">${escapeHtml(r.email)}</span></td><td>${attachmentText}</td>`;
+    tbody.appendChild(tr);
+  });
+  $("confirmReview").checked = false;
+  $("confirmReviewSend").disabled = true;
+  $("reviewModal").classList.remove("hidden");
+}
 
-  const ok = confirm(
-    `You are about to send ${rowCount} email(s).\n\n` +
-    `Please make sure you have already sent a test email and checked the preview.\n\n` +
-    `Send now?`
-  );
-  if (!ok) return;
-
+async function sendEmails() {
+  if (!$("confirmReview").checked) return;
   const res = await fetch("/api/send", {
-    method: "POST",
-    headers: {"Content-Type": "application/json"},
-    body: JSON.stringify({
-      token, body: bodyHtml(), subject: document.getElementById("subject").value
-    })
+    method: "POST", headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({token, body: bodyHtml(), subject: $("subject").value,
+      profile_id: selectedEmailProfileId})
   });
   const data = await res.json();
-  if (!res.ok) return showValidation(data.error, "error");
-
-  document.getElementById("sendBtn").disabled = true;
-  document.getElementById("progressArea").classList.remove("hidden");
+  if (!res.ok) return showValidation(data.error || "Could not start sending.", "error");
+  closeReviewModal();
+  $("reviewBtn").disabled = true;
+  $("progressArea").classList.remove("hidden");
+  loadSendHistory();
   pollStatus(data.job_id);
 }
 
 async function pollStatus(jobId) {
+  currentJobId = jobId;
   const res = await fetch("/api/status/" + jobId);
   const data = await res.json();
   if (!res.ok) return;
-
   const pct = data.total ? Math.round((data.processed / data.total) * 100) : 0;
-  document.getElementById("progressBar").style.width = pct + "%";
-  document.getElementById("progressText").textContent =
-    `${data.processed} / ${data.total} processed — ` +
-    `${data.sent} sent, ${data.failed} failed — ${data.status}`;
-
+  $("progressBar").style.width = pct + "%";
+  $("progressText").textContent = `${data.processed} / ${data.total} processed — ${data.sent} accepted by mail server, ${data.bounced || 0} bounced, ${data.failed} sending failed, ${data.pending} waiting — ${humanRunStatus(data.status)}`;
+  renderRecipientStatuses(data.recipients || []);
+  $("pauseBtn").classList.toggle("hidden", data.finished || data.status === "paused" || data.status === "pausing");
+  $("resumeBtn").classList.toggle("hidden", data.pending === 0 || !["paused", "pausing", "cancelled", "failed"].includes(data.status));
+  $("retryBtn").classList.toggle("hidden", data.failed === 0 || data.pending > 0 || !["completed_with_errors", "paused", "cancelled", "failed"].includes(data.status));
   if (data.finished) {
-    if (data.log_file) {
-      const link = document.getElementById("logLink");
-      link.href = "/api/log/" + jobId;
-      link.classList.remove("hidden");
-    }
-    document.getElementById("cancelBtn").disabled = true;
+    if (data.log_file) { $("logLink").href = "/api/log/" + jobId; $("logLink").classList.remove("hidden"); }
+    $("cancelBtn").disabled = true;
+    $("pauseBtn").classList.add("hidden");
+    loadSendHistory();
     return;
   }
-  statusTimer = setTimeout(() => pollStatus(jobId), 1000);
+  if (data.status !== "paused") setTimeout(() => pollStatus(jobId), 1000);
+  else { loadSendHistory(); }
 }
 
 async function cancelSend() {
-  const ok = confirm("Stop sending after the current email finishes?");
-  if (!ok) return;
-  const jobId = findCurrentJobId();
-  if (!jobId) return;
-  const res = await fetch("/api/cancel/" + jobId, {method: "POST"});
+  if (!confirm("Stop sending after the current email finishes?")) return;
+  if (!currentJobId) return;
+  const res = await fetch("/api/cancel/" + currentJobId, {method: "POST"});
   const data = await res.json();
   showStatus("progressText", data.message || data.error, res.ok ? "warning" : "error");
 }
 
-let currentJobId = null;
-const originalPoll = pollStatus;
-pollStatus = async function(jobId) {
-  currentJobId = jobId;
-  return originalPoll(jobId);
-};
-function findCurrentJobId() { return currentJobId; }
+function renderRecipientStatuses(recipients) {
+  const area = $("recipientStatusDetails");
+  area.innerHTML = "";
+  if (!recipients.length) return;
+  const table = document.createElement("table"); table.className = "csv-table";
+  const head = document.createElement("thead");
+  head.innerHTML = "<tr><th>Retry</th><th>Row</th><th>Email</th><th>Status</th><th>Attempts</th><th>Details</th></tr>";
+  table.append(head);
+  const body = document.createElement("tbody");
+  recipients.forEach(r => {
+    const tr = document.createElement("tr");
+    const selectCell = document.createElement("td");
+    if (r.status === "failed") {
+      const checkbox = document.createElement("input"); checkbox.type = "checkbox";
+      checkbox.className = "retry-recipient"; checkbox.value = r.row_index;
+      selectCell.append(checkbox);
+    } else selectCell.textContent = "—";
+    const values = [r.row_index + 2, r.email, humanRecipientStatus(r.status), r.attempts, r.last_error || (r.status === "sent" ? "The mail server accepted the email; delivery is not confirmed." : "—")];
+    tr.append(selectCell);
+    values.forEach((value, index) => {
+      const td = document.createElement("td");
+      if (index === 2) td.append(createStatusBadge(r.status, value));
+      else td.textContent = String(value);
+      tr.append(td);
+    });
+    body.append(tr);
+  });
+  table.append(body); area.append(table);
+  const hasFailed = recipients.some(r => r.status === "failed");
+  $("retrySelectedBtn").classList.toggle("hidden", !hasFailed || recipients.some(r => r.status === "pending"));
+}
+
+function humanRecipientStatus(status) {
+  return ({pending: "Waiting to send", sent: "Sent to mail server", failed: "Sending failed", bounced: "Bounced"})[status] || status;
+}
+
+function humanRunStatus(status) {
+  return ({queued: "waiting to start", sending: "sending", pausing: "pausing", paused: "paused", completed: "completed", completed_with_errors: "completed with issues", cancelled: "cancelled", failed: "stopped because of an application error"})[status] || status;
+}
+
+function statusTone(status) {
+  return ({
+    pending: "waiting",
+    queued: "waiting",
+    paused: "waiting",
+    cancelled: "waiting",
+    sending: "sending",
+    pausing: "warning",
+    sent: "accepted",
+    completed: "accepted",
+    bounced: "bounced",
+    completed_with_errors: "warning",
+    failed: "failed"
+  })[status] || "neutral";
+}
+
+function createStatusBadge(status, label) {
+  const badge = document.createElement("span");
+  badge.className = `status-badge status-${statusTone(status)}`;
+  badge.textContent = label;
+  return badge;
+}
+
+async function retrySelectedFailures() {
+  if (!currentJobId) return;
+  const indices = [...document.querySelectorAll(".retry-recipient:checked")].map(el => Number(el.value));
+  if (!indices.length) return alert("Select at least one failed recipient.");
+  const res = await fetch("/api/retry/" + encodeURIComponent(currentJobId), {
+    method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({indices})
+  });
+  const data = await res.json();
+  if (!res.ok) return alert(data.error || "Could not retry selected recipients.");
+  pollStatus(currentJobId); loadSendHistory();
+}
+
+async function pauseSend() {
+  if (!currentJobId) return;
+  const res = await fetch("/api/pause/" + encodeURIComponent(currentJobId), {method: "POST"});
+  const data = await res.json();
+  showStatus("progressText", data.message || data.error, res.ok ? "warning" : "error");
+}
+
+async function controlRun(action, runId = currentJobId) {
+  if (!runId) return;
+  const res = await fetch(`/api/${action}/${encodeURIComponent(runId)}`, {
+    method: "POST", headers: {"Content-Type": "application/json"}, body: action === "retry" ? "{}" : undefined
+  });
+  const data = await res.json();
+  if (!res.ok) return alert(data.error || `Could not ${action} sending.`);
+  currentJobId = runId;
+  $("progressArea").classList.remove("hidden");
+  $("cancelBtn").disabled = false;
+  pollStatus(runId);
+  loadSendHistory();
+}
 
 function updateSummary() {
-  const el = document.getElementById("sendSummary");
-  if (!token) {
-    el.textContent = "Upload a CSV and validate the template first.";
+  const el = $("sendSummary");
+  if (!token) { el.textContent = "Upload a CSV and validate the template first."; return; }
+  el.textContent = `${rowCount} email(s) will be sent. Review every recipient and attachment before confirming.`;
+}
+function showValidation(message, type) { $("validation").innerHTML = message; $("validation").className = "validation " + type; }
+function showStatus(id, message, type) { $(id).innerHTML = message; $(id).className = "status " + type; }
+function escapeHtml(value) {
+  return String(value ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#039;"}[c]));
+}
+
+
+async function saveCampaign() {
+  if (!token) return showStatus("campaignSaveStatus", "Upload a CSV before saving a campaign.", "error");
+  const name = $("campaignName").value.trim();
+  if (!name) return showStatus("campaignSaveStatus", "Enter a campaign name.", "error");
+  const button = $("saveCampaignBtn");
+  button.disabled = true;
+  showStatus("campaignSaveStatus", "Saving campaign and attachments...", "");
+  try {
+    const res = await fetch("/api/campaigns", {
+      method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({token, name, campaign_id: currentCampaignId,
+        subject: $("subject").value, body: bodyHtml()})
+    });
+    const data = await res.json();
+    if (!res.ok) return showStatus("campaignSaveStatus", data.error || "Could not save campaign.", "error");
+    currentCampaignId = data.campaign_id;
+    showStatus("campaignSaveStatus", "✓ " + data.message, "success");
+    await loadCampaigns();
+  } catch (err) {
+    showStatus("campaignSaveStatus", "Could not save campaign: " + err.message, "error");
+  } finally {
+    button.disabled = !token;
+  }
+}
+
+async function loadCampaigns() {
+  const area = $("campaignList");
+  try {
+    const res = await fetch("/api/campaigns");
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "Could not load campaigns.");
+    area.innerHTML = "";
+    if (!data.campaigns.length) {
+      area.innerHTML = "<p class='muted'>No saved campaigns yet. You can still use Quick Send without saving.</p>";
+      return;
+    }
+    data.campaigns.forEach(c => {
+      const item = document.createElement("div");
+      item.className = "management-item";
+      const main = document.createElement("div"); main.className = "management-item-main";
+      const title = document.createElement("strong"); title.textContent = c.name;
+      const meta = document.createElement("div"); meta.className = "management-item-meta";
+      meta.textContent = `${c.recipient_count} recipients · Updated ${new Date(c.updated_at).toLocaleString()} · ${c.send_count} send run(s)${c.last_status ? ` · Last status: ${c.last_status}` : ""}`;
+      main.append(title, meta);
+      const actions = document.createElement("div"); actions.className = "management-item-actions";
+      const load = document.createElement("button"); load.className = "secondary"; load.textContent = "Open";
+      load.onclick = () => openCampaign(c.id);
+      const duplicate = document.createElement("button"); duplicate.className = "secondary"; duplicate.textContent = "Duplicate";
+      duplicate.onclick = async () => { const name=prompt("Name for the copied campaign:",`${c.name} (Copy)`); if(!name)return; const r=await fetch(`/api/campaigns/${encodeURIComponent(c.id)}/duplicate`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({name})}); const d=await r.json(); if(!r.ok)return alert(d.error||"Could not duplicate campaign."); await loadCampaigns(); };
+      const del = document.createElement("button"); del.className = "secondary"; del.textContent = "Delete";
+      del.onclick = () => removeCampaign(c.id, c.name);
+      actions.append(load, duplicate, del); item.append(main, actions); area.appendChild(item);
+    });
+  } catch (err) { area.innerHTML = `<p class='error'>${escapeHtml(err.message)}</p>`; }
+}
+
+async function openCampaign(id) {
+  if (token && !confirm("Opening a saved campaign will replace the current Quick Send data. Continue?")) return;
+  const res = await fetch("/api/campaigns/" + encodeURIComponent(id));
+  const data = await res.json();
+  if (!res.ok) return showStatus("campaignSaveStatus", data.error || "Could not open campaign.", "error");
+  token = data.token; currentCampaignId = data.campaign.id;
+  headers = data.headers; rowCount = data.row_count;
+  resetAdditionalRecipientData(false);
+  $("campaignName").value = data.campaign.name || "";
+  $("saveCampaignBtn").disabled = false;
+  $("subject").value = data.campaign.subject || "";
+  quill.root.innerHTML = data.campaign.body || "<p><br></p>";
+  $("csvFile").value = ""; $("commonFiles").value = ""; $("archiveFiles").value = "";
+  renderFileSelection("csvFile", "recipientCsvSelection");
+  renderFileSelection("commonFiles", "commonFilesSelection");
+  renderFileSelection("archiveFiles", "archiveFilesSelection");
+  showStatus("csvInfo", `✓ Saved campaign loaded — ${rowCount} recipient(s), ${headers.length} column(s).`, "success");
+  renderCsvPreview(data.preview); renderVariables(); populateTestRows(); populateIdentifierColumns(); populateAdditionalBaseKeys();
+  if (data.attachment_identifier) $("identifierColumn").value = data.attachment_identifier;
+  attachmentsDirty = false; validated = false;
+  $("processAttachmentsBtn").disabled = false; $("clearAttachmentsBtn").disabled = false;
+  $("reviewBtn").disabled = true;
+  const common = data.common_attachments.length ? data.common_attachments.join(", ") : "None";
+  showStatus("attachmentStatus", `${data.common_attachments.length} common attachment(s), ${data.personalised_file_count} personalised file(s) loaded.`, "success");
+  renderAttachmentReport({common_count: data.common_attachments.length,
+    personalised_file_count: data.personalised_file_count,
+    matched_recipients: data.matched_recipients, recipients_without_personalised_attachment: data.recipients_without_personalised_attachment,
+    unmatched: (data.attachment_report || {}).unmatched || [],
+    ambiguous: (data.attachment_report || {}).ambiguous || []});
+  if ((data.additional_data_reports || []).length) {
+    const reports = data.additional_data_reports;
+    $("additionalDataReport").innerHTML = `<div class="merge-result"><strong>Saved additional recipient data</strong>${reports.map(r => `<p>${escapeHtml(r.filename)}: ${r.matched} matched, ${r.missing_count} recipients without a matching record. Added: ${r.columns_added.map(escapeHtml).join(", ")}</p>`).join("")}</div>`;
+    showStatus("additionalDataStatus", `${reports.length} additional CSV file(s) were included in this saved campaign.`, "success");
+  }
+  updateSummary();
+  showStatus("campaignSaveStatus", `Opened campaign: ${data.campaign.name}`, "success");
+  navigateTo("quick-send"); showStep(0);
+}
+
+function confirmAction(title, message, confirmLabel = "Delete") {
+  if (confirmActionResolve) finishConfirmation(false);
+  $("confirmActionTitle").textContent = title;
+  $("confirmActionMessage").textContent = message;
+  $("confirmActionButton").textContent = confirmLabel;
+  confirmActionOpener = document.activeElement;
+  $("confirmActionModal").classList.remove("hidden");
+  $("cancelConfirmAction").focus();
+  return new Promise(resolve => { confirmActionResolve = resolve; });
+}
+
+function finishConfirmation(confirmed) {
+  const resolve = confirmActionResolve;
+  confirmActionResolve = null;
+  $("confirmActionModal").classList.add("hidden");
+  if (confirmActionOpener && confirmActionOpener.isConnected) confirmActionOpener.focus();
+  confirmActionOpener = null;
+  if (resolve) resolve(confirmed);
+}
+
+function historyRunTitle(run) {
+  const campaignName = (run.campaign_name || "").trim();
+  const subject = (run.subject || "").trim();
+  return !campaignName || campaignName.toLowerCase() === "quick send"
+    ? subject || "Quick Send"
+    : campaignName;
+}
+
+async function removeCampaign(id, name) {
+  if (!await confirmAction("Delete saved campaign?", `Delete “${name}”? Its existing send-history records will be kept.`)) return;
+  try {
+    const res = await fetch("/api/campaigns/" + encodeURIComponent(id), {method: "DELETE"});
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "Could not delete campaign.");
+    if (currentCampaignId === id) currentCampaignId = null;
+    showStatus("campaignActionStatus", "Saved campaign deleted.", "success");
+    await loadCampaigns(); await loadSendHistory();
+  } catch (err) {
+    showStatus("campaignActionStatus", err.message, "error");
+  }
+}
+
+async function loadSendHistory() {
+  const area = $("sendHistory");
+  try {
+    const res = await fetch("/api/history"); const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "Could not load send history.");
+    area.innerHTML = "";
+    historyRunCards.clear();
+    if (!data.runs.length) { area.innerHTML = "<p class='muted'>No send history yet.</p>"; return; }
+    data.runs.forEach(r => {
+      const item = document.createElement("div"); item.className = "management-item";
+      const main = document.createElement("div"); main.className = "management-item-main";
+      const title = document.createElement("strong"); title.textContent = historyRunTitle(r);
+      const state = createStatusBadge(r.status, humanRunStatus(r.status));
+      const meta = document.createElement("div"); meta.className = "management-item-meta";
+      meta.textContent = `${new Date(r.started_at).toLocaleString()} · ${r.sent} accepted by mail server · ${r.bounced || 0} bounced · ${r.failed} sending failed${r.profile_name ? ` · via ${r.profile_name}` : ""}`;
+      const progress = document.createElement("div"); progress.className = "history-run-progress hidden";
+      const progressBar = document.createElement("progress"); progressBar.max = 100; progressBar.value = 0;
+      progressBar.setAttribute("aria-label", "Send progress");
+      const progressText = document.createElement("div"); progressText.className = "management-item-meta";
+      progress.append(progressText, progressBar);
+      main.append(title, state, meta, progress); item.append(main);
+      if (r.has_log) {
+        item.append(createDownloadLink("/api/history/" + encodeURIComponent(r.id) + "/log", "Download log"));
+      }
+      const actions = document.createElement("div"); actions.className = "button-row";
+      const details = document.createElement("button"); details.className = "secondary"; details.textContent = "View recipient details";
+      details.onclick = () => openHistoryDetails(r);
+      actions.append(details);
+      const stop = document.createElement("button"); stop.className = "secondary"; stop.textContent = "Stop sending";
+      stop.onclick = () => stopHistoryRun(r.id);
+      actions.append(stop);
+      const resume = document.createElement("button"); resume.className = "secondary"; resume.textContent = "Resume pending";
+      resume.onclick = () => resumeHistoryRun(r.id, resume);
+      actions.append(resume);
+      const retry = document.createElement("button"); retry.className = "secondary"; retry.textContent = "Retry failed";
+      retry.onclick = () => controlRun("retry", r.id);
+      actions.append(retry);
+      const deleteButton = document.createElement("button"); deleteButton.className = "danger-outline"; deleteButton.textContent = "Delete";
+      deleteButton.onclick = () => deleteHistoryRun(r, deleteButton);
+      actions.append(deleteButton);
+      historyRunCards.set(r.id, {meta, state, progress, progressBar, progressText, stop, resume, retry, deleteButton,
+        startedAt: r.started_at, recoverable: r.recoverable});
+      item.append(actions);
+      area.appendChild(item);
+      updateHistoryRunCard(r.id, r);
+      if (isHistoryRunActive(r.status)) pollHistoryRun(r.id);
+    });
+  } catch (err) { area.innerHTML = `<p class='error'>${escapeHtml(err.message)}</p>`; }
+}
+
+function isHistoryRunActive(status) {
+  return ["queued", "sending", "pausing"].includes(status);
+}
+
+function updateHistoryRunCard(runId, data) {
+  const card = historyRunCards.get(runId);
+  if (!card) return;
+  const active = isHistoryRunActive(data.status);
+  const processed = data.processed ?? ((data.sent || 0) + (data.bounced || 0) + (data.failed || 0));
+  const total = data.total || 0;
+  card.meta.textContent = `${new Date(data.started_at || card.startedAt).toLocaleString()} · ${data.sent || 0} accepted by mail server · ${data.bounced || 0} bounced · ${data.failed || 0} sending failed${data.profile_name ? ` · via ${data.profile_name}` : ""}`;
+  card.state.className = `status-badge status-${statusTone(data.status)}`;
+  card.state.textContent = humanRunStatus(data.status);
+  card.progressText.textContent = `${processed} / ${total} processed — ${data.sent || 0} accepted by mail server, ${data.bounced || 0} bounced, ${data.failed || 0} sending failed, ${data.pending || 0} waiting${historyStopRequests.has(runId) ? " — stopping after the current email" : ` — ${humanRunStatus(data.status)}`}`;
+  card.progressBar.value = total ? Math.round((processed / total) * 100) : 0;
+  card.progress.classList.toggle("hidden", !active);
+  card.stop.classList.toggle("hidden", !active);
+  card.deleteButton.classList.toggle("hidden", active);
+  card.stop.disabled = historyStopRequests.has(runId);
+  card.stop.textContent = historyStopRequests.has(runId) ? "Stopping…" : "Stop sending";
+  const canResume = (data.recoverable ?? card.recoverable) && data.pending > 0 && ["paused", "cancelled", "failed"].includes(data.status);
+  card.resume.classList.toggle("hidden", !canResume);
+  const canRetry = (data.recoverable ?? card.recoverable) && data.failed > 0 && data.pending === 0 && ["completed_with_errors", "paused", "cancelled", "failed"].includes(data.status);
+  card.retry.classList.toggle("hidden", !canRetry);
+}
+
+async function deleteHistoryRun(run, button) {
+  if (!await confirmAction(
+    "Delete send history?",
+    `Delete the send history for “${historyRunTitle(run)}”, including its recipient details and stored log? Saved campaigns will not be deleted.`
+  )) return;
+  button.disabled = true;
+  try {
+    const res = await fetch(`/api/history/${encodeURIComponent(run.id)}`, {method: "DELETE"});
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "Could not delete send history.");
+    historyStopRequests.delete(run.id);
+    showStatus("historyActionStatus", "Send history deleted.", "success");
+    await loadSendHistory();
+    await loadAnalytics();
+    await loadDashboardRecent();
+  } catch (err) {
+    button.disabled = false;
+    showStatus("historyActionStatus", err.message, "error");
+  }
+}
+
+async function resumeHistoryRun(runId, button) {
+  button.disabled = true;
+  button.textContent = "Resuming…";
+  try {
+    const res = await fetch(`/api/resume/${encodeURIComponent(runId)}`, {method: "POST"});
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "Could not resume sending.");
+    await loadSendHistory();
+  } catch (err) {
+    button.disabled = false;
+    button.textContent = "Resume pending";
+    alert(err.message);
+  }
+}
+
+async function stopHistoryRun(runId) {
+  const card = historyRunCards.get(runId);
+  if (card) {
+    card.stop.disabled = true;
+    card.stop.textContent = "Stopping…";
+  }
+  try {
+    const res = await fetch(`/api/cancel/${encodeURIComponent(runId)}`, {method: "POST"});
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "Could not stop sending.");
+    historyStopRequests.add(runId);
+    if (card) card.progressText.textContent = data.message;
+    pollHistoryRun(runId);
+  } catch (err) {
+    if (card) {
+      card.stop.disabled = false;
+      card.stop.textContent = "Stop sending";
+    }
+    alert(err.message);
+  }
+}
+
+async function pollHistoryRun(runId) {
+  if (historyRunPolls.has(runId)) return;
+  historyRunPolls.add(runId);
+  let shouldContinue = false;
+  let shouldReload = false;
+  try {
+    const res = await fetch("/api/status/" + encodeURIComponent(runId));
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "Could not load send progress.");
+    updateHistoryRunCard(runId, data);
+    if (data.finished || data.status === "paused") {
+      historyStopRequests.delete(runId);
+      shouldReload = true;
+    } else {
+      shouldContinue = true;
+    }
+  } catch (err) {
+    const card = historyRunCards.get(runId);
+    if (card) card.progressText.textContent = `Could not load send progress: ${err.message}`;
+    shouldContinue = true;
+  } finally {
+    historyRunPolls.delete(runId);
+  }
+  if (shouldReload) await loadSendHistory();
+  else if (shouldContinue) setTimeout(() => pollHistoryRun(runId), 1000);
+}
+
+async function openHistoryDetails(run) {
+  historyDetailsRunId = run.id;
+  historyDetailsRecipients = [];
+  historyDetailsSortKey = "row";
+  historyDetailsSortDirection = "asc";
+  $("historyDetailsSearch").value = "";
+  $("historyDetailsTitle").textContent = `${historyRunTitle(run)} — recipient details`;
+  $("historyDetailsSummary").textContent = `${new Date(run.started_at).toLocaleString()} · Loading recipient status…`;
+  $("historyDetailsResultCount").textContent = "";
+  $("historyDetailsTable").innerHTML = "<p class='muted'>Loading recipient details…</p>";
+  $("historyDetailsModal").classList.remove("hidden");
+  try {
+    const res = await fetch("/api/status/" + encodeURIComponent(run.id));
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "Could not load recipient details.");
+    if (historyDetailsRunId !== run.id) return;
+    $("historyDetailsSummary").textContent = `${data.total} recipients · ${data.sent} accepted by mail server · ${data.bounced || 0} bounced · ${data.failed} sending failed · ${data.pending} waiting`;
+    historyDetailsRecipients = data.recipients || [];
+    renderHistoryRecipientDetails();
+  } catch (err) {
+    if (historyDetailsRunId === run.id) $("historyDetailsTable").innerHTML = `<p class="error">${escapeHtml(err.message)}</p>`;
+  }
+}
+
+const historyDetailsColumns = [
+  {key: "row", label: "Row"},
+  {key: "email", label: "Email"},
+  {key: "status", label: "Status"},
+  {key: "attempts", label: "Attempts"},
+  {key: "details", label: "Details"}
+];
+
+function historyDetailsValues(recipient) {
+  return {
+    row: recipient.row_index + 2,
+    email: recipient.email,
+    status: humanRecipientStatus(recipient.status),
+    attempts: recipient.attempts,
+    details: recipient.last_error || (recipient.status === "sent" ? "The mail server accepted the email; delivery is not confirmed." : "—")
+  };
+}
+
+function renderHistoryRecipientDetails() {
+  const area = $("historyDetailsTable");
+  area.innerHTML = "";
+  if (!historyDetailsRecipients.length) {
+    area.innerHTML = "<p class='muted'>No recipient details are available for this send run.</p>";
+    $("historyDetailsResultCount").textContent = "";
     return;
   }
-  el.textContent = `${rowCount} email(s) will be sent. Use Preview and Send test email before the final send.`;
+
+  const query = $("historyDetailsSearch").value.trim().toLocaleLowerCase();
+  const filtered = historyDetailsRecipients.filter(recipient => {
+    const values = historyDetailsValues(recipient);
+    return [...Object.values(values), recipient.status]
+      .some(value => String(value).toLocaleLowerCase().includes(query));
+  });
+  const collator = new Intl.Collator(undefined, {numeric: true, sensitivity: "base"});
+  filtered.sort((left, right) => {
+    const leftValue = historyDetailsValues(left)[historyDetailsSortKey];
+    const rightValue = historyDetailsValues(right)[historyDetailsSortKey];
+    const comparison = typeof leftValue === "number" && typeof rightValue === "number"
+      ? leftValue - rightValue
+      : collator.compare(String(leftValue), String(rightValue));
+    return historyDetailsSortDirection === "asc" ? comparison : -comparison;
+  });
+  $("historyDetailsResultCount").textContent = query
+    ? `Showing ${filtered.length} of ${historyDetailsRecipients.length} recipients`
+    : `${historyDetailsRecipients.length} recipients`;
+
+  const table = document.createElement("table");
+  table.className = "csv-table";
+  const head = document.createElement("thead");
+  const headerRow = document.createElement("tr");
+  historyDetailsColumns.forEach(column => {
+    const header = document.createElement("th");
+    header.scope = "col";
+    header.setAttribute("aria-sort", column.key === historyDetailsSortKey
+      ? (historyDetailsSortDirection === "asc" ? "ascending" : "descending")
+      : "none");
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "history-details-sort";
+    button.textContent = `${column.label}${column.key === historyDetailsSortKey ? (historyDetailsSortDirection === "asc" ? " ↑" : " ↓") : ""}`;
+    button.onclick = () => {
+      if (historyDetailsSortKey === column.key) {
+        historyDetailsSortDirection = historyDetailsSortDirection === "asc" ? "desc" : "asc";
+      } else {
+        historyDetailsSortKey = column.key;
+        historyDetailsSortDirection = "asc";
+      }
+      renderHistoryRecipientDetails();
+    };
+    header.append(button);
+    headerRow.append(header);
+  });
+  head.append(headerRow);
+  table.append(head);
+  const body = document.createElement("tbody");
+  if (!filtered.length) {
+    const row = document.createElement("tr");
+    const cell = document.createElement("td");
+    cell.colSpan = historyDetailsColumns.length;
+    cell.className = "muted";
+    cell.textContent = "No recipients match this filter.";
+    row.append(cell);
+    body.append(row);
+  } else filtered.forEach(recipient => {
+    const row = document.createElement("tr");
+    const values = historyDetailsValues(recipient);
+    historyDetailsColumns.forEach(column => {
+      const cell = document.createElement("td");
+      if (column.key === "status") cell.append(createStatusBadge(recipient.status, values[column.key]));
+      else cell.textContent = String(values[column.key]);
+      row.append(cell);
+    });
+    body.append(row);
+  });
+  table.append(body);
+  area.append(table);
 }
 
-function showValidation(message, type) {
-  const el = document.getElementById("validation");
-  el.innerHTML = message;
-  el.className = "validation " + type;
+function closeHistoryDetailsModal() {
+  historyDetailsRunId = null;
+  $("historyDetailsModal").classList.add("hidden");
 }
 
-function showStatus(id, message, type) {
-  const el = document.getElementById(id);
-  el.innerHTML = message;
-  el.className = "status " + type;
+
+// Phase 4: standalone reusable email templates. The template editor is independent
+// of Quick Send so users can create a template without a CSV or campaign.
+function openTemplateEditor(template = null) {
+  editingTemplateId = template ? template.id : null;
+  $("templateName").value = template ? template.name : "";
+  $("templateCategory").value = template ? (template.category || "") : "";
+  $("templateSubject").value = template ? (template.subject || "") : "";
+  templateQuill.root.innerHTML = template ? (template.body || "<p><br></p>") : "<p><br></p>";
+  $("saveTemplateBtn").textContent = template ? "Update template" : "Save template";
+  $("templateEditorPanel").classList.remove("hidden");
+  showStatus("templateStatus", template ? `Editing “${template.name}”. Make changes and select Update template.` : "Write your subject and message, then select Save template.", "");
+  templateQuill.focus();
+  $("templateEditorPanel").scrollIntoView({behavior:"smooth",block:"start"});
+}
+function closeTemplateEditor() {
+  editingTemplateId = null;
+  $("templateName").value = "";
+  $("templateCategory").value = "";
+  $("templateSubject").value = "";
+  templateQuill.root.innerHTML = "<p><br></p>";
+  $("saveTemplateBtn").textContent = "Save template";
+  $("templateEditorPanel").classList.add("hidden");
+  showStatus("templateStatus", "", "");
+}
+async function loadTemplates() {
+  try {
+    const res = await fetch("/api/templates"), data = await res.json();
+    if (!res.ok) throw new Error(data.error || "Could not load templates.");
+    const select = $("templateSelect"); select.innerHTML = '<option value="">Choose a saved template</option>';
+    const area = $("templateList"); area.innerHTML = "";
+    data.templates.forEach(t => {
+      const opt = document.createElement("option"); opt.value = t.id;
+      opt.textContent = t.category ? `${t.name} (${t.category})` : t.name; select.append(opt);
+      const item = document.createElement("div"); item.className = "management-item";
+      const main = document.createElement("div"); main.className = "management-item-main";
+      const title = document.createElement("strong"); title.textContent = t.name;
+      const meta = document.createElement("div"); meta.className = "management-item-meta";
+      meta.textContent = `${t.category || "Uncategorised"} · Subject: ${t.subject || "(no subject)"} · Updated ${new Date(t.updated_at).toLocaleString()}`;
+      main.append(title, meta);
+      const actions = document.createElement("div"); actions.className = "management-item-actions";
+      const use = document.createElement("button"); use.className = "secondary"; use.textContent = "Use in Quick Send";
+      use.onclick = () => { select.value = t.id; applySelectedTemplate(); };
+      const edit = document.createElement("button"); edit.className = "secondary"; edit.textContent = "Edit"; edit.onclick = () => openTemplateEditor(t);
+      const del = document.createElement("button"); del.className = "secondary"; del.textContent = "Delete";
+      del.onclick = async () => {
+        if (!await confirmAction("Delete template?", `Delete “${t.name}”?`)) return;
+        try {
+          const r = await fetch(`/api/templates/${encodeURIComponent(t.id)}`, {method:"DELETE"});
+          const d = await r.json();
+          if (!r.ok) throw new Error(d.error || "Could not delete template.");
+          if (editingTemplateId === t.id) closeTemplateEditor();
+          showStatus("templateStatus", "Template deleted.", "success");
+          await loadTemplates();
+        } catch (err) {
+          showStatus("templateStatus", err.message, "error");
+        }
+      };
+      actions.append(use, edit, del); item.append(main, actions); area.append(item);
+    });
+    if (!data.templates.length) area.innerHTML = '<p class="muted">No templates saved yet. Select “New template” to create your first one.</p>';
+  } catch (err) { $("templateList").textContent = err.message; }
+}
+async function saveCurrentTemplate() {
+  const name = $("templateName").value.trim();
+  const subject = $("templateSubject").value.trim();
+  const body = templateQuill.root.innerHTML;
+  if (!name) return showStatus("templateStatus", "Enter a name for this template.", "error");
+  if (!subject) return showStatus("templateStatus", "Enter an email subject.", "error");
+  if (!templateQuill.getText().trim()) return showStatus("templateStatus", "Write the email message before saving.", "error");
+  const res = await fetch("/api/templates", {method:"POST",headers:{"Content-Type":"application/json"},
+    body:JSON.stringify({id:editingTemplateId,name,category:$("templateCategory").value,subject,body})});
+  const data = await res.json();
+  if (!res.ok) return showStatus("templateStatus", data.error || "Could not save template.", "error");
+  await loadTemplates(); $("templateSelect").value = data.id;
+  showStatus("templateStatus", editingTemplateId ? "Template updated successfully." : "Template saved successfully.", "success");
+  editingTemplateId = data.id; $("saveTemplateBtn").textContent = "Update template";
+}
+async function applySelectedTemplate() {
+  const id = $("templateSelect").value;
+  if (!id) return alert("Choose a saved template first.");
+  const res = await fetch("/api/templates"), data = await res.json();
+  const t = (data.templates || []).find(x => x.id === id);
+  if (!t) return alert("Template not found.");
+  if ((token || $("subject").value || quill.getText().trim()) && !confirm("Applying this template will replace the current subject and message in Quick Send. Continue?")) return;
+  $("subject").value = t.subject || ""; quill.root.innerHTML = t.body || "<p><br></p>";
+  invalidateValidation(); navigateTo("quick-send"); showStep(2);
 }
 
-function escapeHtml(value) {
-  return String(value ?? "").replace(/[&<>"']/g, c => ({
-    "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#039;"
-  }[c]));
+// Phase 5: preview and map CSV columns before saving a reusable contact group.
+async function previewContactCsv() {
+  const file = $("contactCsv").files[0];
+  if (!file) return showStatus("contactStatus", "Choose a CSV file first.", "error");
+  const form = new FormData(); form.append("csv", file);
+  showStatus("contactStatus", "Reading CSV and preparing preview…", "");
+  try {
+    const res = await fetch("/api/contact-groups/preview", {method:"POST",body:form});
+    const data = await res.json(); if (!res.ok) return showStatus("contactStatus", data.error || "Could not preview CSV.", "error");
+    contactCsvHeaders = data.headers || [];
+    const select = $("contactEmailColumn"); select.innerHTML = "";
+    contactCsvHeaders.forEach(h => { const option = document.createElement("option"); option.value = h; option.textContent = h; select.append(option); });
+    if (data.suggested_email_column) select.value = data.suggested_email_column;
+    const area = $("contactCsvPreview"); area.innerHTML = "";
+    const table = document.createElement("table"); table.className = "csv-table";
+    const thead = document.createElement("thead"), hr = document.createElement("tr");
+    contactCsvHeaders.forEach(h => { const th = document.createElement("th"); th.textContent = h; hr.append(th); });
+    thead.append(hr); table.append(thead);
+    const tbody = document.createElement("tbody");
+    (data.preview || []).forEach(row => { const tr = document.createElement("tr"); contactCsvHeaders.forEach(h => { const td = document.createElement("td"); td.textContent = row[h] || ""; tr.append(td); }); tbody.append(tr); });
+    table.append(tbody); area.append(table);
+    $("contactCsvMapping").classList.remove("hidden");
+    showStatus("contactStatus", `${data.total} rows found. Check the preview and confirm which column contains email addresses.`, "success");
+  } catch (err) { showStatus("contactStatus", err.message, "error"); }
+}
+async function importContactGroup() {
+  const file = $("contactCsv").files[0], name = $("contactGroupName").value.trim();
+  if (!file) return showStatus("contactStatus", "Choose a CSV file first.", "error");
+  if (!name) return showStatus("contactStatus", "Enter a group name.", "error");
+  if (!contactCsvHeaders.length) return showStatus("contactStatus", "Preview the CSV before saving contacts.", "warning");
+  const form = new FormData(); form.append("csv",file); form.append("name",name);
+  form.append("description",$("contactGroupDescription").value); form.append("email_column",$("contactEmailColumn").value);
+  showStatus("contactStatus", "Saving contacts…", "");
+  const res = await fetch("/api/contact-groups/import", {method:"POST",body:form}), data = await res.json();
+  if (!res.ok) return showStatus("contactStatus", data.error || "Import failed.", "error");
+  showStatus("contactStatus", `Saved ${data.members} contacts in “${name}”. ${data.imported} new, ${data.updated} updated, ${data.skipped} skipped.`, "success");
+  $("contactCsv").value = ""; $("contactCsvMapping").classList.add("hidden"); contactCsvHeaders = [];
+  await loadContactGroups(); await loadAnalytics();
+}
+async function loadContactGroups() {
+  const area = $("contactGroups");
+  try {
+    const res = await fetch("/api/contact-groups"), data = await res.json();
+    if (!res.ok) throw new Error(data.error || "Could not load groups.");
+    area.innerHTML = "";
+    data.groups.forEach(g => {
+      const item = document.createElement("div"); item.className = "management-item";
+      const main = document.createElement("div"); main.className = "management-item-main";
+      const title = document.createElement("strong"); title.textContent = g.name;
+      const meta = document.createElement("div"); meta.className = "management-item-meta"; meta.textContent = `${g.member_count} contacts${g.description ? ` · ${g.description}` : ""}`;
+      main.append(title, meta);
+      const actions = document.createElement("div"); actions.className = "management-item-actions";
+      const load = document.createElement("button"); load.className = "secondary"; load.textContent = "Use in Quick Send"; load.onclick = () => loadGroupIntoQuickSend(g.id,g.name);
+      const exp = createDownloadLink(`/api/contact-groups/${encodeURIComponent(g.id)}/csv`, "Download CSV");
+      const del = document.createElement("button"); del.className = "secondary"; del.textContent = "Delete group";
+      del.onclick = async () => {
+        if (!await confirmAction("Delete contact group?", `Delete “${g.name}”? The contacts themselves will be retained.`)) return;
+        try {
+          const r = await fetch(`/api/contact-groups/${encodeURIComponent(g.id)}`, {method:"DELETE"});
+          const d = await r.json();
+          if (!r.ok) throw new Error(d.error || "Could not delete contact group.");
+          showStatus("contactStatus", "Contact group deleted.", "success");
+          await loadContactGroups(); await loadAnalytics();
+        } catch (err) {
+          showStatus("contactStatus", err.message, "error");
+        }
+      };
+      actions.append(load,exp,del); item.append(main,actions); area.append(item);
+    });
+    if (!data.groups.length) area.innerHTML = '<p class="muted">No contact groups yet. Import a CSV above to create one.</p>';
+  } catch (err) { area.textContent = err.message; }
+}
+async function loadGroupIntoQuickSend(id,name) {
+  if (token && !confirm("Loading this group replaces the current Quick Send recipient data. Continue?")) return;
+  const res = await fetch(`/api/contact-groups/${encodeURIComponent(id)}/csv`); if (!res.ok) return alert("Could not load this contact group.");
+  const blob = await res.blob(); const file = new File([blob],`${name.replace(/[^A-Za-z0-9_-]/g,"_")}.csv`,{type:"text/csv"});
+  const dt = new DataTransfer(); dt.items.add(file); $("csvFile").files = dt.files;
+  $("csvFile").dispatchEvent(new Event("change", {bubbles: true}));
+  await uploadCsv({fromContactGroup:true}); navigateTo("quick-send"); showStep(0);
+}
+
+// Phase 6: reporting. SMTP acceptance is deliberately labelled separately from delivery.
+async function loadAnalytics() {
+  const area=$("analyticsDashboard"), campaigns=$("analyticsCampaigns");
+  area.innerHTML = Array.from({length: 4}, () => '<div class="analytics-card analytics-card-loading"><span></span><span></span></div>').join("");
+  campaigns.innerHTML = '<p class="muted">Loading campaign analytics…</p>';
+  try {
+    const res=await fetch("/api/analytics"),data=await res.json(); if(!res.ok)throw new Error(data.error||"Could not load analytics.");
+    const t=data.totals||{}; const cards=[
+      ["Send runs",t.runs||0],["Recipients processed",t.recipients||0],["Accepted by mail server",t.accepted||0],
+      ["Bounced",t.bounced||0],["Sending failures",t.failed||0],["Saved contacts",data.contacts||0],
+      ["Contact groups",data.contact_groups||0],["Email templates",data.templates||0]
+    ];
+    area.innerHTML=""; cards.forEach(([label,value])=>{const card=document.createElement("div");card.className="analytics-card";const strong=document.createElement("strong");strong.textContent=Number(value).toLocaleString();const caption=document.createElement("span");caption.textContent=label;card.append(strong,caption);area.append(card);});
+    campaigns.innerHTML="<h3>Campaign performance</h3>";
+    campaigns.append(createDownloadLink("/api/analytics/export.csv", "Download analytics CSV"));
+    if(!data.campaigns.length){campaigns.innerHTML+='<p class="muted">No saved campaign activity yet.</p>';return;}
+    const table=document.createElement("table");table.className="csv-table";table.innerHTML="<thead><tr><th>Campaign</th><th>Runs</th><th>Recipients</th><th>Accepted</th><th>Bounced</th><th>Failed</th></tr></thead>";
+    const body=document.createElement("tbody"); data.campaigns.forEach(c=>{const tr=document.createElement("tr");[c.name,c.runs,c.recipients,c.accepted,c.bounced,c.failed].forEach(v=>{const td=document.createElement("td");td.textContent=String(v??"");tr.append(td);});body.append(tr);});table.append(body);campaigns.append(table);
+  } catch(err) {
+    renderRetryState(area, "Analytics couldn’t load", err.message, loadAnalytics);
+    renderRetryState(campaigns, "Campaign analytics couldn’t load", err.message, loadAnalytics);
+  }
 }

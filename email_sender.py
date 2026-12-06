@@ -1,7 +1,7 @@
-import os
+import ssl
 import smtplib
-from email.mime.multipart import MIMEMultipart
-from email.mime.text import MIMEText
+from email.message import EmailMessage
+from email.policy import SMTP
 
 
 class EmailSender:
@@ -14,38 +14,43 @@ class EmailSender:
         self.use_tls = use_tls
 
     @classmethod
-    def from_environment(cls):
-        host = os.getenv("SMTP_HOST")
-        port = os.getenv("SMTP_PORT", "25")
-        username = os.getenv("SMTP_USERNAME")
-        password = os.getenv("SMTP_PASSWORD")
-        from_address = os.getenv("FROM_ADDRESS") or username
-        use_tls = os.getenv("SMTP_USE_TLS", "true").lower() in ("1", "true", "yes", "on")
-
-        missing = [
-            name for name, value in {
-                "SMTP_HOST": host,
-                "SMTP_USERNAME": username,
-                "SMTP_PASSWORD": password,
-                "FROM_ADDRESS": from_address,
-            }.items() if not value
-        ]
+    def from_profile(cls, profile):
+        host = profile.get("smtp_host")
+        username = profile.get("smtp_username")
+        password = profile.get("smtp_password")
+        from_address = profile.get("from_address") or username
+        missing = [name for name, value in {
+            "SMTP host": host, "SMTP username": username,
+            "SMTP password": password, "From address": from_address,
+        }.items() if not value]
         if missing:
-            raise RuntimeError(
-                "Missing SMTP configuration in .env: " + ", ".join(missing)
-            )
+            raise RuntimeError("The selected email profile is missing: " + ", ".join(missing))
+        if not profile.get("smtp_use_tls", True):
+            raise RuntimeError("Enable SMTP TLS to protect account credentials.")
+        return cls(
+            host, profile.get("smtp_port", 25), username, password, from_address,
+            bool(profile.get("smtp_use_tls", True)),
+        )
 
-        return cls(host, port, username, password, from_address, use_tls)
-
-    def send(self, to_address, subject, html_body):
-        msg = MIMEMultipart("alternative")
+    def send(self, to_address, subject, html_body, attachments=None):
+        if not self.use_tls:
+            raise RuntimeError("Enable SMTP TLS to protect account credentials.")
+        msg = EmailMessage(policy=SMTP)
         msg["From"] = self.from_address
         msg["To"] = to_address
         msg["Subject"] = subject
-        msg.attach(MIMEText(html_body, "html", "utf-8"))
+        msg.set_content("This email contains an HTML message. Please view it in an HTML-capable email client.")
+        msg.add_alternative(html_body, subtype="html", charset="utf-8")
+
+        for attachment in attachments or []:
+            msg.add_attachment(
+                attachment["content"],
+                maintype=attachment.get("maintype", "application"),
+                subtype=attachment.get("subtype", "octet-stream"),
+                filename=attachment["filename"],
+            )
 
         with smtplib.SMTP(self.host, self.port, timeout=30) as server:
-            if self.use_tls:
-                server.starttls()
+            server.starttls(context=ssl.create_default_context())
             server.login(self.username, self.password)
-            server.sendmail(self.from_address, [to_address], msg.as_string())
+            server.send_message(msg, from_addr=self.from_address, to_addrs=[to_address])
