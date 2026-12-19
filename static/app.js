@@ -130,6 +130,8 @@ document.addEventListener("DOMContentLoaded", () => {
   $("useCustomCredentials").addEventListener("change", event => {
     setCustomCredentialsMode(event.target.checked, {sync: true});
   });
+  $("testConnectionBtn").onclick = testSettingsConnection;
+  $("sendSelfTestBtn").onclick = sendSelfTestEmail;
 
   quill.on("text-change", invalidateValidation);
   $("subject").addEventListener("input", invalidateValidation);
@@ -176,8 +178,6 @@ document.addEventListener("DOMContentLoaded", () => {
   loadEmailProfiles().catch(error => showStatus("settingsSaveStatus", error.message, "error"));
   loadTemplates(); loadContactGroups(); loadAnalytics();
   loadDashboardRecent();
-  $("testBounceImapBtn").onclick = testBounceImap;
-  $("checkBounceNowBtn").onclick = checkBounceInbox;
   const initialPage = location.hash.replace(/^#\/?/, "");
   if (initialPage && PAGE_META[initialPage]) navigateTo(initialPage, false);
   else showStep(0);
@@ -283,25 +283,8 @@ function navigateTo(page, updateHash = true) {
   if (page === "contacts") loadContactGroups();
   if (page === "templates") loadTemplates();
   if (page === "reports") { loadAnalytics(); loadSendHistory(); }
-  if (page === "settings") { loadAppSettings(); loadBounceMonitorStatus(); }
+  if (page === "settings") loadAppSettings();
   if (page === "quick-send") showStep(activeStep);
-}
-
-async function loadBounceMonitorStatus() {
-  try {
-    const response = await fetch("/api/bounce-monitor/status");
-    const data = await response.json();
-    const configured = (data.profiles || []).filter(profile => profile.configured);
-    const running = configured.filter(profile => profile.running);
-    $("bounceMonitorBadge").textContent = running.length
-      ? `Monitoring ${running.length} profile${running.length === 1 ? "" : "s"}`
-      : (configured.length ? "Ready to start" : "Not configured");
-    $("bounceMonitorStatus").textContent = configured.length
-      ? configured.map(profile => `${profile.profile_name}: ${profile.host}:${profile.port} / ${profile.mailbox}; polls every ${profile.poll_seconds}s${profile.last_error ? `; last error: ${profile.last_error}` : ""}`).join(" · ")
-      : "Add IMAP credentials to an email profile to enable automatic bounce monitoring.";
-  } catch (error) {
-    $("bounceMonitorStatus").textContent = "Could not read bounce-monitor status.";
-  }
 }
 
 function updateProfileOptions(select, selectedId) {
@@ -387,6 +370,8 @@ function renderEmailProfile(profileId) {
     ? "A password is saved. Leave this blank to keep it."
     : "No password is saved.";
   setCustomCredentialsMode(profileUsesCustomCredentials(profile));
+  $("connectionTestResults").classList.add("hidden");
+  $("connectionTestResults").innerHTML = "";
   $("defaultEmailProfileLabel").textContent = profile.id === defaultEmailProfileId ? "Default for new sends" : "";
   $("setDefaultEmailProfileBtn").disabled = profile.id === defaultEmailProfileId;
   $("deleteEmailProfileBtn").disabled = emailProfiles.length <= 1;
@@ -461,7 +446,6 @@ async function deleteEmailProfile() {
     if (!response.ok) throw new Error(data.error || "Could not delete the email profile.");
     selectedEmailProfileId = data.default_profile_id;
     await loadEmailProfiles(data.default_profile_id);
-    await loadBounceMonitorStatus();
     showStatus("settingsSaveStatus", data.message, "success");
   } catch (error) {
     showStatus("settingsSaveStatus", error.message, "error");
@@ -484,18 +468,12 @@ async function loadAppSettings() {
   }
 }
 
-async function saveAppSettings(event) {
-  event.preventDefault();
-  const button = $("saveEnvSettingsBtn");
-  button.disabled = true;
-  button.textContent = "Saving…";
-  showStatus("settingsSaveStatus", "Saving application settings…", "");
-  let profileSaved = false;
+function buildProfileFormPayload() {
   const useCustom = $("useCustomCredentials").checked;
   const simpleEmail = $("accountEmail").value;
   const simplePassword = $("accountPassword").value;
   const clearSimplePassword = $("clearAccountPassword").checked;
-  const profilePayload = {
+  return {
     name: $("emailProfileName").value,
     smtp_host: $("smtpHost").value, smtp_port: $("smtpPort").value,
     smtp_use_tls: $("smtpUseTls").checked,
@@ -511,6 +489,78 @@ async function saveAppSettings(event) {
     imap_mailbox: $("imapMailbox").value,
     imap_poll_seconds: $("imapPollSeconds").value
   };
+}
+
+function renderConnectionTestResults(results) {
+  const box = $("connectionTestResults");
+  box.innerHTML = "";
+  results.forEach(item => {
+    const line = document.createElement("div");
+    const status = item.status || (item.ok ? "ok" : "error");
+    line.className = `connection-test-line ${status}`;
+    const icon = status === "ok" ? "✓" : (status === "skipped" ? "•" : "✗");
+    line.textContent = `${icon} ${item.message}`;
+    box.append(line);
+  });
+  box.classList.remove("hidden");
+}
+
+async function testSettingsConnection() {
+  const button = $("testConnectionBtn");
+  button.disabled = true;
+  button.textContent = "Testing…";
+  showStatus("settingsSaveStatus", "", "");
+  renderConnectionTestResults([{status: "skipped", message: "Testing SMTP and IMAP connections…"}]);
+  try {
+    const response = await fetch("/api/settings/test-connection", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({...buildProfileFormPayload(), profile_id: editingEmailProfileId})
+    });
+    const data = await response.json();
+    if (!response.ok) {
+      renderConnectionTestResults([{status: "error", message: data.error || "Could not test connection."}]);
+      return;
+    }
+    renderConnectionTestResults([data.smtp, data.imap].filter(Boolean));
+  } catch (error) {
+    renderConnectionTestResults([{status: "error", message: `Could not test connection: ${error.message}`}]);
+  } finally {
+    button.disabled = false;
+    button.textContent = "Test connection";
+  }
+}
+
+async function sendSelfTestEmail() {
+  const button = $("sendSelfTestBtn");
+  button.disabled = true;
+  button.textContent = "Sending test…";
+  showStatus("settingsSaveStatus", "Sending test email to your own address…", "");
+  try {
+    const response = await fetch("/api/settings/test-email", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({...buildProfileFormPayload(), profile_id: editingEmailProfileId})
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || "Could not send test email.");
+    showStatus("settingsSaveStatus", `✓ ${data.message}`, "success");
+  } catch (error) {
+    showStatus("settingsSaveStatus", `✗ ${error.message}`, "error");
+  } finally {
+    button.disabled = false;
+    button.textContent = "Send test email to myself";
+  }
+}
+
+async function saveAppSettings(event) {
+  event.preventDefault();
+  const button = $("saveEnvSettingsBtn");
+  button.disabled = true;
+  button.textContent = "Saving…";
+  showStatus("settingsSaveStatus", "Saving application settings…", "");
+  let profileSaved = false;
+  const profilePayload = buildProfileFormPayload();
   const settingsPayload = {
     send_delay_seconds: $("sendDelaySeconds").value,
     batch_size: $("batchSize").value, batch_pause_seconds: $("batchPauseSeconds").value,
@@ -529,7 +579,6 @@ async function saveAppSettings(event) {
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || "Could not save sending controls.");
     await loadAppSettings();
-    await loadBounceMonitorStatus();
     showStatus("settingsSaveStatus", "Email profile and sending controls saved.", "success");
   } catch (error) {
     showStatus("settingsSaveStatus", profileSaved
@@ -539,32 +588,6 @@ async function saveAppSettings(event) {
     button.disabled = false;
     button.textContent = "Save settings";
   }
-}
-
-async function testBounceImap() {
-  const button = $("testBounceImapBtn"); button.disabled = true; button.textContent = "Testing…";
-  try {
-    const response = await fetch("/api/bounce-monitor/test", {
-      method: "POST", headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({profile_id: editingEmailProfileId})
-    });
-    const data = await response.json();
-    showStatus("bounceMonitorStatus", data.message || data.error, response.ok ? "success" : "error");
-  } catch (error) { showStatus("bounceMonitorStatus", error.message, "error"); }
-  finally { button.disabled = false; button.textContent = "Test IMAP connection"; loadBounceMonitorStatus(); }
-}
-
-async function checkBounceInbox() {
-  const button = $("checkBounceNowBtn"); button.disabled = true; button.textContent = "Checking…";
-  try {
-    const response = await fetch("/api/bounce-monitor/check-now", {
-      method: "POST", headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({profile_id: editingEmailProfileId})
-    });
-    const data = await response.json();
-    showStatus("bounceMonitorStatus", data.message || data.error, response.ok ? "success" : "error");
-  } catch (error) { showStatus("bounceMonitorStatus", error.message, "error"); }
-  finally { button.disabled = false; button.textContent = "Check inbox now"; loadBounceMonitorStatus(); }
 }
 
 function showStep(index) {

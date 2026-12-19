@@ -313,12 +313,14 @@
         <p class="field-help">1 MiB = 1,048,576 bytes. Applies immediately after saving.</p>
       </fieldset>
     </div>
-    <button class="primary" id="saveEnvSettingsBtn" type="submit">Save settings</button>
+    <div class="button-row settings-submit-row">
+      <button class="primary" id="saveEnvSettingsBtn" type="submit">Save settings</button>
+      <button class="button-secondary" id="testConnectionBtn" type="button">Test connection</button>
+      <button class="button-secondary" id="sendSelfTestBtn" type="button">Send test email to myself</button>
+    </div>
     <div aria-live="polite" class="status" id="settingsSaveStatus"></div>
+    <div aria-live="polite" class="connection-test-results hidden" id="connectionTestResults"></div>
   </form>
-  <div class="settings-row"><div><strong>Data storage</strong><p>Email profiles, campaigns, templates, contacts and send history are stored in the local SQLite database. Campaign files are stored under <code>campaign_data/</code>.</p></div><span class="read-only-tag">Local storage</span></div>
-  <div class="settings-row"><div><strong>Automatic bounce monitoring</strong><p id="bounceMonitorDescription">Checks the configured mailbox for new bounce notifications without marking messages as read.</p><p id="bounceMonitorStatus" class="muted">Checking configuration…</p><div class="button-row"><button class="button-secondary" id="testBounceImapBtn">Test IMAP connection</button><button class="button-secondary" id="checkBounceNowBtn">Check inbox now</button></div></div><span class="read-only-tag" id="bounceMonitorBadge">Checking…</span></div>
-  <div class="settings-row"><div><strong>Quick Send</strong><p>CSV uploads are temporary unless explicitly saved as a campaign or contact group.</p></div><span class="read-only-tag">Available</span></div>
 </div>
 </section>
 </div>

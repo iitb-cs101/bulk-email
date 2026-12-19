@@ -265,12 +265,18 @@ body { background:var(--canvas); color:var(--ink); font-family:Inter,ui-sans-ser
 .account-credentials-box { margin-top:14px; padding-top:14px; border-top:1px solid #edf0f4; }
 .custom-credentials-toggle { margin-top:10px; font-weight:500; color:#485a70; }
 .credentials-sync-note { margin:10px 0 8px; padding:8px 10px; border-radius:6px; background:#f5f8fb; border:1px solid #e7edf4; color:#5a6b80; font-size:11px; line-height:1.45; }
+.settings-submit-row { margin-top:16px; }
+.settings-submit-row button { margin-top:0; }
+.connection-test-results { margin-top:12px; padding:10px 12px; border-radius:8px; border:1px solid #e1e7ee; background:#f8fafc; display:flex; flex-direction:column; gap:6px; font-size:13px; }
+.connection-test-line { display:flex; align-items:flex-start; gap:8px; line-height:1.4; }
+.connection-test-line.ok { color:#137333; }
+.connection-test-line.error { color:#c5221f; }
+.connection-test-line.skipped { color:#5f6b7a; }
 .settings-config-group label { display:block; margin:8px 0 4px; font-size:11px; color:#485a70; }
 .settings-config-group .text-input { margin:0 0 8px; }
 .settings-config-group .settings-checkbox { display:flex; align-items:center; gap:7px; }
 .settings-config-group .settings-checkbox input { width:auto; margin:0; }
 .settings-config-group p { margin:0 0 5px; }
-#envSettingsForm { padding-bottom:18px; border-bottom:1px solid #edf0f4; }
 .modal { z-index:60; }.modal-content { border:1px solid #e0e6ee; box-shadow:0 20px 60px rgba(15,30,50,.2); }
 .status-badge {
   display:inline-flex;

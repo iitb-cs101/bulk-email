@@ -1,5 +1,7 @@
 from html.parser import HTMLParser
+import imaplib
 import re
+import socket
 import ssl
 import smtplib
 from email.message import EmailMessage
@@ -158,6 +160,35 @@ def _sender_domain(*candidates):
     return None
 
 
+def friendly_connection_error(protocol, host, port, exc, mailbox=None):
+    """Translate low-level SMTP/IMAP/socket errors into plain-English guidance."""
+    label = (protocol or "Connection").upper()
+    if isinstance(exc, socket.gaierror):
+        return f"{label} failed: Could not find host {host} — check for a typo in {label} host."
+    if isinstance(exc, (ssl.SSLCertVerificationError, ssl.SSLError)):
+        return f"{label} failed: TLS/SSL handshake failed on {host}:{port} — check the port and security settings."
+    if isinstance(exc, smtplib.SMTPAuthenticationError):
+        return "SMTP failed: Login rejected — check your email address and password."
+    if isinstance(exc, smtplib.SMTPNotSupportedError):
+        return "SMTP failed: Server does not support TLS or login on this port — check the port number."
+    if isinstance(exc, (TimeoutError, socket.timeout, ConnectionRefusedError, ConnectionResetError, ConnectionAbortedError)):
+        return f"{label} failed: Could not connect to {host}:{port} — check the port number or network/VPN."
+    if isinstance(exc, imaplib.IMAP4.error):
+        detail = str(exc)
+        lowered = detail.lower()
+        if any(word in lowered for word in ("auth", "login", "password", "credential", "invalid")):
+            return "IMAP failed: Login rejected — check your email address and password."
+        if any(word in lowered for word in ("mailbox", "nonexistent", "doesn't exist", "does not exist", "select")):
+            return f"IMAP failed: Logged in, but mailbox '{mailbox or 'INBOX'}' was not found."
+        return f"IMAP failed: {detail}"
+    if isinstance(exc, OSError):
+        return f"{label} failed: Could not connect to {host}:{port} — check the port number or network/VPN."
+    detail = str(exc)
+    if label == "IMAP" and "could not open mailbox" in detail.lower():
+        return f"IMAP failed: Logged in, but mailbox '{mailbox or 'INBOX'}' was not found."
+    return f"{label} failed: {detail}"
+
+
 class EmailSender:
     def __init__(self, host, port, username, password, from_address, use_tls=True):
         self.host = host
@@ -207,6 +238,15 @@ class EmailSender:
                 filename=attachment["filename"],
             )
         return msg
+
+    def test_connection(self, timeout=15):
+        if not self.use_tls:
+            raise RuntimeError("Enable SMTP TLS to protect account credentials.")
+        with smtplib.SMTP(self.host, self.port, timeout=timeout) as server:
+            server.starttls(context=ssl.create_default_context())
+            server.login(self.username, self.password)
+            server.noop()
+        return {"ok": True, "host": self.host, "port": self.port}
 
     def send(self, to_address, subject, html_body, attachments=None):
         if not self.use_tls:

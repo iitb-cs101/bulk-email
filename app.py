@@ -10,6 +10,7 @@ import threading
 import time
 import uuid
 from datetime import datetime
+from email.utils import parseaddr
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -19,7 +20,7 @@ from attachments import (MAX_ARCHIVE_FILES, MAX_TOTAL_BYTES, attachment_record,
 from flask import Flask, jsonify, render_template, request
 from dotenv import dotenv_values
 
-from email_sender import EmailSender
+from email_sender import EmailSender, friendly_connection_error
 from campaign_store import GLOBAL_SETTING_DEFAULTS, store
 from data_merge import merge_additional_rows
 from imap_bounce_monitor import IMAPBounceMonitor
@@ -1302,6 +1303,138 @@ def update_app_settings():
     app.config["MAX_CONTENT_LENGTH"] = int(updates["max_upload_bytes"])
     return jsonify(message="Settings saved. Send controls apply to new runs.",
                    settings=public_settings())
+
+
+def _extract_valid_email(value):
+    _, addr = parseaddr(value or "")
+    addr = (addr or "").strip()
+    if not addr or "@" not in addr or any(char.isspace() for char in addr):
+        return ""
+    local, domain = addr.rsplit("@", 1)
+    if not local or "." not in domain or domain.startswith(".") or domain.endswith("."):
+        return ""
+    return addr
+
+
+def _resolve_candidate_profile(data):
+    if not isinstance(data, dict):
+        raise ValueError("Settings must be sent as a JSON object.")
+    profile_id = data.get("profile_id")
+    existing = None
+    if profile_id:
+        if not isinstance(profile_id, str):
+            raise ValueError("Select a valid email profile.")
+        existing = store.get_email_profile(profile_id.strip())
+    return normalized_email_profile(data, existing=existing)
+
+
+@app.post("/api/settings/test-connection")
+def test_settings_connection():
+    data = request.get_json(silent=True)
+    try:
+        _, values = _resolve_candidate_profile(data)
+    except ValueError as exc:
+        return jsonify(error=str(exc)), 400
+
+    # Test SMTP
+    from_addr = values["from_address"] or values["smtp_username"]
+    if values["smtp_host"] and values["smtp_username"] and values["smtp_password"] and not _extract_valid_email(from_addr):
+        smtp_result = {
+            "ok": False,
+            "status": "error",
+            "message": f"SMTP failed: '{from_addr}' does not look like a valid email address.",
+        }
+    else:
+        try:
+            sender = EmailSender.from_profile(values)
+            sender.test_connection()
+            smtp_result = {
+                "ok": True,
+                "status": "ok",
+                "message": f"SMTP ({values['smtp_host']}:{values['smtp_port']}) — Login successful.",
+            }
+        except Exception as exc:
+            smtp_result = {
+                "ok": False,
+                "status": "error",
+                "message": friendly_connection_error("SMTP", values["smtp_host"], values["smtp_port"], exc),
+            }
+
+    # Test IMAP
+    mailbox = values["imap_mailbox"] or "INBOX"
+    if not values["imap_host"] and not values["imap_username"] and not values["imap_password"]:
+        imap_result = {
+            "ok": True,
+            "status": "skipped",
+            "message": "IMAP — Not configured (skipped).",
+        }
+    else:
+        missing_imap = [label for label, val in (
+            ("IMAP host", values["imap_host"]),
+            ("IMAP username", values["imap_username"]),
+            ("IMAP password", values["imap_password"]),
+        ) if not val]
+        if missing_imap:
+            imap_result = {
+                "ok": False,
+                "status": "error",
+                "message": "IMAP failed: Missing " + ", ".join(missing_imap) + ".",
+            }
+        else:
+            imap_cfg = {
+                "host": values["imap_host"],
+                "port": int(values["imap_port"]),
+                "security": values["imap_security"],
+                "username": values["imap_username"],
+                "password": values["imap_password"],
+                "mailbox": mailbox,
+                "interval": int(values["imap_poll_seconds"]),
+            }
+            try:
+                IMAPBounceMonitor(None, config_provider=lambda: imap_cfg).test_connection()
+                imap_result = {
+                    "ok": True,
+                    "status": "ok",
+                    "message": f"IMAP ({values['imap_host']}:{values['imap_port']} / {mailbox}) — Connected and mailbox found.",
+                }
+            except Exception as exc:
+                imap_result = {
+                    "ok": False,
+                    "status": "error",
+                    "message": friendly_connection_error("IMAP", values["imap_host"], values["imap_port"], exc, mailbox=mailbox),
+                }
+
+    return jsonify(ok=bool(smtp_result["ok"] and imap_result["ok"]), smtp=smtp_result, imap=imap_result)
+
+
+@app.post("/api/settings/test-email")
+def send_settings_self_test_email():
+    data = request.get_json(silent=True)
+    try:
+        name, values = _resolve_candidate_profile(data)
+    except ValueError as exc:
+        return jsonify(error=str(exc)), 400
+
+    target = _extract_valid_email(values["from_address"] or values["smtp_username"])
+    if not target:
+        return jsonify(error="Enter a valid email address before sending a test email."), 400
+
+    try:
+        sender = EmailSender.from_profile(values)
+        html_body = (
+            "<p>This is a test email from <strong>Bulk Email Manager</strong>.</p>"
+            "<p><br></p>"
+            f"<p>Your outgoing SMTP settings for profile <strong>{html_module.escape(name)}</strong> "
+            f"({html_module.escape(values['smtp_host'])}:{values['smtp_port']}) are working properly.</p>"
+        )
+        sender.send(
+            to_address=target,
+            subject="Bulk Email Manager — Test email",
+            html_body=html_body,
+        )
+        return jsonify(message=f"Test email sent to {target}. Check your inbox to confirm delivery.")
+    except Exception as exc:
+        return jsonify(error=friendly_connection_error("SMTP", values["smtp_host"], values["smtp_port"], exc)), 400
 
 
 @app.post("/api/bounce-monitor/check-now")
