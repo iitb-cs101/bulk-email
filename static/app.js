@@ -6,6 +6,9 @@ let rowCount = 0;
 let headers = [];
 let currentPreviews = [];
 let currentJobId = null;
+let quickSendJobId = null;
+let quickSendRunFinished = false;
+let pollStatusTimer = null;
 let validated = false;
 let attachmentsDirty = false;
 let reviewBlocked = false;
@@ -81,6 +84,7 @@ document.addEventListener("DOMContentLoaded", () => {
   $("resumeBtn").onclick = () => controlRun("resume");
   $("retryBtn").onclick = () => controlRun("retry");
   $("retrySelectedBtn").onclick = retrySelectedFailures;
+  $("startNewSendBtn").onclick = resetQuickSend;
   $("closeModal").onclick = closeModal;
   $("closeReviewModal").onclick = closeReviewModal;
   $("closeHistoryDetailsModal").onclick = closeHistoryDetailsModal;
@@ -183,9 +187,83 @@ const PAGE_META = {
   settings: ["Settings", "Application configuration and operational information."]
 };
 let activeStep = 0;
+let activePage = "dashboard";
+
+function resetQuickSend() {
+  if (pollStatusTimer) {
+    clearTimeout(pollStatusTimer);
+    pollStatusTimer = null;
+  }
+  token = null;
+  rowCount = 0;
+  headers = [];
+  currentPreviews = [];
+  currentJobId = null;
+  quickSendJobId = null;
+  quickSendRunFinished = false;
+  validated = false;
+  attachmentsDirty = false;
+  reviewBlocked = false;
+  currentCampaignId = null;
+
+  $("csvFile").value = "";
+  renderFileSelection("csvFile", "recipientCsvSelection");
+  showStatus("csvInfo", "", "");
+  $("csvPreview").innerHTML = "";
+  resetAdditionalRecipientData(false);
+  $("additionalBaseKey").innerHTML = '<option value="">Upload recipients first</option>';
+  $("additionalBaseKey").disabled = true;
+
+  $("commonFiles").value = "";
+  $("archiveFiles").value = "";
+  renderFileSelection("commonFiles", "commonFilesSelection");
+  renderFileSelection("archiveFiles", "archiveFilesSelection");
+  $("identifierColumn").innerHTML = '<option value="">Upload a CSV first</option>';
+  $("identifierColumn").disabled = true;
+  $("processAttachmentsBtn").disabled = true;
+  $("clearAttachmentsBtn").disabled = true;
+  showStatus("attachmentStatus", "", "");
+  $("attachmentReport").innerHTML = "";
+
+  $("subject").value = "";
+  quill.setContents([]);
+  $("variableHint").textContent = "Upload a CSV first.";
+  $("variables").innerHTML = "";
+  $("campaignName").value = "";
+  $("saveCampaignBtn").disabled = true;
+  showStatus("campaignSaveStatus", "", "");
+  showValidation("", "");
+  $("testAddress").value = "";
+  $("testRow").innerHTML = "";
+  showStatus("testResult", "", "");
+
+  if (defaultEmailProfileId) selectSendingProfile(defaultEmailProfileId);
+  $("reviewBtn").disabled = true;
+  $("progressArea").classList.add("hidden");
+  $("progressBar").style.width = "0%";
+  showStatus("progressText", "", "");
+  $("recipientStatusDetails").innerHTML = "";
+  $("retrySelectedBtn").classList.add("hidden");
+  $("pauseBtn").classList.remove("hidden");
+  $("resumeBtn").classList.add("hidden");
+  $("retryBtn").classList.add("hidden");
+  $("cancelBtn").disabled = false;
+  $("logLink").href = "#";
+  $("logLink").classList.add("hidden");
+  $("startNewSendBtn").classList.add("hidden");
+  closeReviewModal();
+  closeModal();
+  updateSummary();
+  showStep(0);
+}
 
 function navigateTo(page, updateHash = true) {
   if (!PAGE_META[page]) return;
+  const previousPage = activePage;
+  if (quickSendRunFinished && (previousPage === "quick-send" || page === "quick-send")) {
+    resetQuickSend();
+  }
+  activePage = page;
   document.querySelectorAll(".page-view").forEach(view => view.classList.toggle("active", view.id === `page-${page}`));
   document.querySelectorAll(".nav-item[data-page]").forEach(item => item.classList.toggle("active", item.dataset.page === page));
   const [title, subtitle] = PAGE_META[page];
@@ -913,17 +991,27 @@ async function sendEmails() {
   const data = await res.json();
   if (!res.ok) return showValidation(data.error || "Could not start sending.", "error");
   closeReviewModal();
+  quickSendJobId = data.job_id;
+  quickSendRunFinished = false;
   $("reviewBtn").disabled = true;
+  $("cancelBtn").disabled = false;
+  $("logLink").classList.add("hidden");
+  $("startNewSendBtn").classList.add("hidden");
+  $("progressBar").style.width = "0%";
   $("progressArea").classList.remove("hidden");
   loadSendHistory();
   pollStatus(data.job_id);
 }
 
 async function pollStatus(jobId) {
+  if (pollStatusTimer) {
+    clearTimeout(pollStatusTimer);
+    pollStatusTimer = null;
+  }
   currentJobId = jobId;
   const res = await fetch("/api/status/" + jobId);
   const data = await res.json();
-  if (!res.ok) return;
+  if (!res.ok || currentJobId !== jobId) return;
   const pct = data.total ? Math.round((data.processed / data.total) * 100) : 0;
   $("progressBar").style.width = pct + "%";
   $("progressText").textContent = `${data.processed} / ${data.total} processed — ${data.sent} accepted by mail server, ${data.bounced || 0} bounced, ${data.failed} sending failed, ${data.pending} waiting — ${humanRunStatus(data.status)}`;
@@ -932,13 +1020,17 @@ async function pollStatus(jobId) {
   $("resumeBtn").classList.toggle("hidden", data.pending === 0 || !["paused", "pausing", "cancelled", "failed"].includes(data.status));
   $("retryBtn").classList.toggle("hidden", data.failed === 0 || data.pending > 0 || !["completed_with_errors", "paused", "cancelled", "failed"].includes(data.status));
   if (data.finished) {
+    if (jobId === quickSendJobId) quickSendRunFinished = true;
     if (data.log_file) { $("logLink").href = "/api/log/" + jobId; $("logLink").classList.remove("hidden"); }
     $("cancelBtn").disabled = true;
     $("pauseBtn").classList.add("hidden");
+    $("startNewSendBtn").classList.remove("hidden");
     loadSendHistory();
     return;
   }
-  if (data.status !== "paused") setTimeout(() => pollStatus(jobId), 1000);
+  if (jobId === quickSendJobId) quickSendRunFinished = false;
+  $("startNewSendBtn").classList.add("hidden");
+  if (data.status !== "paused") pollStatusTimer = setTimeout(() => pollStatus(jobId), 1000);
   else { loadSendHistory(); }
 }
 
@@ -1022,6 +1114,9 @@ async function retrySelectedFailures() {
   });
   const data = await res.json();
   if (!res.ok) return alert(data.error || "Could not retry selected recipients.");
+  quickSendRunFinished = false;
+  $("startNewSendBtn").classList.add("hidden");
+  $("cancelBtn").disabled = false;
   pollStatus(currentJobId); loadSendHistory();
 }
 
@@ -1040,6 +1135,8 @@ async function controlRun(action, runId = currentJobId) {
   const data = await res.json();
   if (!res.ok) return alert(data.error || `Could not ${action} sending.`);
   currentJobId = runId;
+  if (runId === quickSendJobId) quickSendRunFinished = false;
+  $("startNewSendBtn").classList.add("hidden");
   $("progressArea").classList.remove("hidden");
   $("cancelBtn").disabled = false;
   pollStatus(runId);
@@ -1115,6 +1212,7 @@ async function loadCampaigns() {
 }
 
 async function openCampaign(id) {
+  if (quickSendRunFinished) resetQuickSend();
   if (token && !confirm("Opening a saved campaign will replace the current Quick Send data. Continue?")) return;
   const res = await fetch("/api/campaigns/" + encodeURIComponent(id));
   const data = await res.json();
@@ -1567,6 +1665,7 @@ async function applySelectedTemplate() {
   const res = await fetch("/api/templates"), data = await res.json();
   const t = (data.templates || []).find(x => x.id === id);
   if (!t) return alert("Template not found.");
+  if (quickSendRunFinished) resetQuickSend();
   if ((token || $("subject").value || quill.getText().trim()) && !confirm("Applying this template will replace the current subject and message in Quick Send. Continue?")) return;
   $("subject").value = t.subject || ""; quill.root.innerHTML = t.body || "<p><br></p>";
   invalidateValidation(); navigateTo("quick-send"); showStep(2);
@@ -1645,6 +1744,7 @@ async function loadContactGroups() {
   } catch (err) { area.textContent = err.message; }
 }
 async function loadGroupIntoQuickSend(id,name) {
+  if (quickSendRunFinished) resetQuickSend();
   if (token && !confirm("Loading this group replaces the current Quick Send recipient data. Continue?")) return;
   const res = await fetch(`/api/contact-groups/${encodeURIComponent(id)}/csv`); if (!res.ok) return alert("Could not load this contact group.");
   const blob = await res.blob(); const file = new File([blob],`${name.replace(/[^A-Za-z0-9_-]/g,"_")}.csv`,{type:"text/csv"});

@@ -129,18 +129,18 @@
 </span>
 </div>
 <div id="editor"></div>
+<div class="button-row compose-actions">
+<button class="secondary" id="validateBtn">Validate Email Content</button>
+<button class="secondary" id="previewBtn">Preview</button>
+</div>
+<div class="validation" id="validation"></div>
 <div class="save-campaign-row">
 <label for="campaignName">Campaign name <span class="optional">(optional)</span></label>
 <div class="upload-row">
 <input class="text-input" id="campaignName" placeholder="e.g. CS101 Quiz 1 Results" type="text"/>
-<button class="secondary" disabled="" id="saveCampaignBtn">Save campaign</button>
+<button class="secondary" disabled="" id="saveCampaignBtn">Save Campaign</button>
 </div>
 <div class="status" id="campaignSaveStatus"></div>
-</div>
-<div class="validation" id="validation"></div>
-<div class="button-row">
-<button class="secondary" id="validateBtn">Validate</button>
-<button class="secondary" id="previewBtn">Preview</button>
 </div>
 </section><section class="panel form-panel">
 <h2>4. Test email</h2>
@@ -162,7 +162,7 @@
 <div id="progressText"></div>
 <button class="secondary hidden" id="retrySelectedBtn">Retry selected failed recipients</button>
 <div class="table-wrap" id="recipientStatusDetails"></div>
-<div class="button-row"><button class="secondary" id="pauseBtn">Pause sending</button><button class="secondary hidden" id="resumeBtn">Resume pending</button><button class="secondary hidden" id="retryBtn">Retry failed</button><button class="secondary" id="cancelBtn">Cancel sending</button></div>
+<div class="button-row"><button class="secondary" id="pauseBtn">Pause sending</button><button class="secondary hidden" id="resumeBtn">Resume pending</button><button class="secondary hidden" id="retryBtn">Retry failed</button><button class="secondary" id="cancelBtn">Cancel sending</button><button class="primary hidden" id="startNewSendBtn" type="button">Start new email</button></div>
 <a aria-label="Download send log" class="download-link hidden" href="#" id="logLink"><span aria-hidden="true" class="download-link-icon">↓</span><span>Download send log</span></a>
 </div>
 </section></div>
