@@ -46,7 +46,10 @@ label { font-weight: 600; display: block; margin-top: 10px; }
 }
 .variable:hover { background: #d2e3fc; }
 #editor { min-height: 300px; }
+#editor .ql-editor { min-height: 300px; }
 .ql-toolbar.ql-snow, .ql-container.ql-snow { border-color: #ccc; }
+.ql-container.ql-snow { cursor: text; }
+.ql-container.ql-snow .ql-editor { min-height: 250px; cursor: text; }
 .status { margin-top: 10px; color: #444; }
 .success { color: #137333; }
 .error { color: #c5221f; }
@@ -259,6 +262,9 @@ body { background:var(--canvas); color:var(--ink); font-family:Inter,ui-sans-ser
 .email-profile-manager { margin:0 0 16px; }
 .profile-actions { margin-top:12px; }
 .profile-actions .read-only-tag { margin-left:auto; }
+.account-credentials-box { margin-top:14px; padding-top:14px; border-top:1px solid #edf0f4; }
+.custom-credentials-toggle { margin-top:10px; font-weight:500; color:#485a70; }
+.credentials-sync-note { margin:10px 0 8px; padding:8px 10px; border-radius:6px; background:#f5f8fb; border:1px solid #e7edf4; color:#5a6b80; font-size:11px; line-height:1.45; }
 .settings-config-group label { display:block; margin:8px 0 4px; font-size:11px; color:#485a70; }
 .settings-config-group .text-input { margin:0 0 8px; }
 .settings-config-group .settings-checkbox { display:flex; align-items:center; gap:7px; }

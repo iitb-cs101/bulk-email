@@ -237,7 +237,7 @@
   <form id="envSettingsForm" autocomplete="off">
     <fieldset class="settings-config-group email-profile-manager">
       <legend>Email profiles</legend>
-      <p class="field-help">Profiles keep SMTP and IMAP account settings together. Select the sending profile in Quick Send before reviewing recipients.</p>
+      <p class="field-help">Profiles keep SMTP and IMAP account settings together. Select the sending profile in Quick Send before sending.</p>
       <div class="form-grid">
         <div><label for="emailProfileSelect">Edit profile</label><select class="text-input" id="emailProfileSelect"></select></div>
         <div><label for="emailProfileName">Profile name</label><input class="text-input" id="emailProfileName" maxlength="80" type="text"></div>
@@ -248,6 +248,24 @@
         <button class="danger-outline" id="deleteEmailProfileBtn" type="button">Delete profile</button>
         <span class="read-only-tag" id="defaultEmailProfileLabel"></span>
       </div>
+      <div class="account-credentials-box">
+        <div id="accountSimpleCredentials">
+          <div class="form-grid">
+            <div>
+              <label for="accountEmail">Email address</label>
+              <input class="text-input" id="accountEmail" type="text" autocomplete="off" placeholder="example@cse.iitb.ac.in">
+              <p class="muted">Used for SMTP login, From address, and IMAP bounce monitoring.</p>
+            </div>
+            <div>
+              <label for="accountPassword">Password</label>
+              <input class="text-input" id="accountPassword" type="password" autocomplete="new-password" placeholder="Leave blank to keep the saved password">
+              <p class="muted" id="accountPasswordConfigured"></p>
+              <label class="settings-checkbox"><input id="clearAccountPassword" type="checkbox"> Clear saved password</label>
+            </div>
+          </div>
+        </div>
+        <label class="settings-checkbox custom-credentials-toggle"><input id="useCustomCredentials" type="checkbox"> Use different credentials or From address for SMTP / IMAP</label>
+      </div>
     </fieldset>
     <div class="settings-config-grid">
       <fieldset class="settings-config-group">
@@ -257,11 +275,14 @@
           <div><label for="smtpPort">SMTP port</label><input class="text-input" id="smtpPort" name="smtp_port" type="number" min="1" max="65535"></div>
           <div class="settings-checkbox"><label><input id="smtpUseTls" name="smtp_use_tls" type="checkbox"> Use verified TLS (required)</label></div>
         </div>
-        <label for="smtpUsername">SMTP username</label><input class="text-input" id="smtpUsername" name="smtp_username" type="text" autocomplete="off">
-        <label for="smtpPassword">SMTP password</label><input class="text-input" id="smtpPassword" name="smtp_password" type="password" autocomplete="new-password" placeholder="Leave blank to keep the saved password">
-        <p class="muted" id="smtpPasswordConfigured"></p>
-        <label class="settings-checkbox"><input id="clearSmtpPassword" name="clear_smtp_password" type="checkbox"> Clear saved SMTP password</label>
-        <label for="fromAddress">From address</label><input class="text-input" id="fromAddress" name="from_address" type="text">
+        <p class="credentials-sync-note" id="smtpUsingAccountNote">Uses the Email address and Password above for SMTP login and From address.</p>
+        <div class="hidden" id="smtpCustomCredentials">
+          <label for="smtpUsername">SMTP username</label><input class="text-input" id="smtpUsername" name="smtp_username" type="text" autocomplete="off">
+          <label for="smtpPassword">SMTP password</label><input class="text-input" id="smtpPassword" name="smtp_password" type="password" autocomplete="new-password" placeholder="Leave blank to keep the saved password">
+          <p class="muted" id="smtpPasswordConfigured"></p>
+          <label class="settings-checkbox"><input id="clearSmtpPassword" name="clear_smtp_password" type="checkbox"> Clear saved SMTP password</label>
+          <label for="fromAddress">From address</label><input class="text-input" id="fromAddress" name="from_address" type="text">
+        </div>
       </fieldset>
       <fieldset class="settings-config-group">
         <legend>Incoming IMAP settings</legend>
@@ -270,10 +291,13 @@
           <div><label for="imapPort">IMAP port</label><input class="text-input" id="imapPort" name="imap_port" type="number" min="1" max="65535"></div>
           <div><label for="imapSecurity">IMAP security</label><select class="text-input" id="imapSecurity" name="imap_security"><option value="SSL_TLS">SSL/TLS</option></select></div>
         </div>
-        <label for="imapUsername">IMAP username</label><input class="text-input" id="imapUsername" name="imap_username" type="text" autocomplete="off">
-        <label for="imapPassword">IMAP password</label><input class="text-input" id="imapPassword" name="imap_password" type="password" autocomplete="new-password" placeholder="Leave blank to keep the saved password">
-        <p class="muted" id="imapPasswordConfigured"></p>
-        <label class="settings-checkbox"><input id="clearImapPassword" name="clear_imap_password" type="checkbox"> Clear saved IMAP password</label>
+        <p class="credentials-sync-note" id="imapUsingAccountNote">Uses the Email address and Password above for IMAP bounce monitoring.</p>
+        <div class="hidden" id="imapCustomCredentials">
+          <label for="imapUsername">IMAP username</label><input class="text-input" id="imapUsername" name="imap_username" type="text" autocomplete="off">
+          <label for="imapPassword">IMAP password</label><input class="text-input" id="imapPassword" name="imap_password" type="password" autocomplete="new-password" placeholder="Leave blank to keep the saved password">
+          <p class="muted" id="imapPasswordConfigured"></p>
+          <label class="settings-checkbox"><input id="clearImapPassword" name="clear_imap_password" type="checkbox"> Clear saved IMAP password</label>
+        </div>
         <div class="form-grid">
           <div><label for="imapMailbox">IMAP mailbox</label><input class="text-input" id="imapMailbox" name="imap_mailbox" type="text"></div>
           <div><label for="imapPollSeconds">IMAP poll interval (seconds; minimum 30)</label><input class="text-input" id="imapPollSeconds" name="imap_poll_seconds" type="number" min="30"></div>

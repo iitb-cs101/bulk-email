@@ -152,9 +152,11 @@ def legacy_email_profile(values):
 def default_email_profile():
     return {
         "smtp_host": "smtp.cse.iitb.ac.in", "smtp_port": 25, "smtp_use_tls": True,
-        "smtp_username": "", "smtp_password": "", "from_address": "",
+        "smtp_username": "example@cse.iitb.ac.in", "smtp_password": "",
+        "from_address": "example@cse.iitb.ac.in",
         "imap_host": "imap.cse.iitb.ac.in", "imap_port": 993, "imap_security": "SSL_TLS",
-        "imap_username": "", "imap_password": "", "imap_mailbox": "INBOX", "imap_poll_seconds": 60,
+        "imap_username": "example@cse.iitb.ac.in", "imap_password": "",
+        "imap_mailbox": "INBOX", "imap_poll_seconds": 60,
     }
 
 

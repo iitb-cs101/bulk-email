@@ -136,6 +136,28 @@ class ApplicationSettingsTests(unittest.TestCase):
         app_module.migrate_legacy_settings()
         self.assertEqual(self.store.get_global_settings()["send_delay_seconds"], "1.25")
 
+    def test_fresh_install_defaults_match_expected_settings(self):
+        response = self.client.get("/api/settings")
+        self.assertEqual(response.status_code, 200)
+        settings = response.json["settings"]
+        self.assertEqual(settings["smtp_host"], "smtp.cse.iitb.ac.in")
+        self.assertEqual(settings["smtp_port"], "25")
+        self.assertTrue(settings["smtp_use_tls"])
+        self.assertEqual(settings["smtp_username"], "example@cse.iitb.ac.in")
+        self.assertFalse(settings["smtp_password_set"])
+        self.assertEqual(settings["from_address"], "example@cse.iitb.ac.in")
+        self.assertEqual(settings["imap_host"], "imap.cse.iitb.ac.in")
+        self.assertEqual(settings["imap_port"], "993")
+        self.assertEqual(settings["imap_security"], "SSL_TLS")
+        self.assertEqual(settings["imap_username"], "example@cse.iitb.ac.in")
+        self.assertFalse(settings["imap_password_set"])
+        self.assertEqual(settings["imap_mailbox"], "INBOX")
+        self.assertEqual(settings["imap_poll_seconds"], "60")
+        self.assertEqual(settings["send_delay_seconds"], "0.5")
+        self.assertEqual(settings["batch_size"], "50")
+        self.assertEqual(settings["batch_pause_seconds"], "1")
+        self.assertEqual(settings["max_upload_bytes"], str(300 * 1024 * 1024))
+
 
 class BounceMonitorLifecycleTests(unittest.TestCase):
     def test_start_clears_stop_signal_when_thread_is_still_alive(self):

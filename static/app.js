@@ -55,6 +55,12 @@ document.addEventListener("DOMContentLoaded", () => {
     modules: { toolbar: "#templateToolbar", clipboard: { matchVisual: false } },
     placeholder: "Write the reusable email message here..."
   });
+  $("editor").addEventListener("click", event => {
+    if (event.target === $("editor")) quill.focus();
+  });
+  $("templateEditor").addEventListener("click", event => {
+    if (event.target === $("templateEditor")) templateQuill.focus();
+  });
 
   $("uploadBtn").onclick = () => uploadCsv();
   $("additionalCsvFile").addEventListener("change", previewAdditionalCsvHeaders);
@@ -121,6 +127,9 @@ document.addEventListener("DOMContentLoaded", () => {
   $("addEmailProfileBtn").onclick = addEmailProfile;
   $("setDefaultEmailProfileBtn").onclick = setDefaultEmailProfile;
   $("deleteEmailProfileBtn").onclick = deleteEmailProfile;
+  $("useCustomCredentials").addEventListener("change", event => {
+    setCustomCredentialsMode(event.target.checked, {sync: true});
+  });
 
   quill.on("text-change", invalidateValidation);
   $("subject").addEventListener("input", invalidateValidation);
@@ -306,6 +315,44 @@ function updateProfileOptions(select, selectedId) {
   if (emailProfiles.some(profile => profile.id === selectedId)) select.value = selectedId;
 }
 
+function profileUsesCustomCredentials(profile) {
+  const smtpUser = (profile.smtp_username || "").trim();
+  const fromAddr = (profile.from_address || "").trim();
+  const imapUser = (profile.imap_username || "").trim();
+  const emailsDiffer = smtpUser !== fromAddr || smtpUser !== imapUser;
+  const passwordsDiffer = Boolean(profile.smtp_password_set) !== Boolean(profile.imap_password_set);
+  return emailsDiffer || passwordsDiffer;
+}
+
+function setCustomCredentialsMode(useCustom, {sync = false} = {}) {
+  $("useCustomCredentials").checked = Boolean(useCustom);
+  if (sync) {
+    if (useCustom) {
+      const email = $("accountEmail").value;
+      const password = $("accountPassword").value;
+      const clearPassword = $("clearAccountPassword").checked;
+      $("smtpUsername").value = email;
+      $("fromAddress").value = email;
+      $("imapUsername").value = email;
+      if (password) {
+        $("smtpPassword").value = password;
+        $("imapPassword").value = password;
+      }
+      $("clearSmtpPassword").checked = clearPassword;
+      $("clearImapPassword").checked = clearPassword;
+    } else {
+      $("accountEmail").value = $("smtpUsername").value || $("fromAddress").value || $("imapUsername").value;
+      $("accountPassword").value = $("smtpPassword").value || $("imapPassword").value;
+      $("clearAccountPassword").checked = $("clearSmtpPassword").checked && $("clearImapPassword").checked;
+    }
+  }
+  $("accountSimpleCredentials").classList.toggle("hidden", Boolean(useCustom));
+  $("smtpCustomCredentials").classList.toggle("hidden", !useCustom);
+  $("imapCustomCredentials").classList.toggle("hidden", !useCustom);
+  $("smtpUsingAccountNote").classList.toggle("hidden", Boolean(useCustom));
+  $("imapUsingAccountNote").classList.toggle("hidden", Boolean(useCustom));
+}
+
 function renderEmailProfile(profileId) {
   const profile = emailProfiles.find(item => item.id === profileId);
   if (!profile) return;
@@ -319,16 +366,27 @@ function renderEmailProfile(profileId) {
   };
   Object.entries(fields).forEach(([id, key]) => { $(id).value = profile[key]; });
   $("smtpUseTls").checked = Boolean(profile.smtp_use_tls);
+  $("accountEmail").value = profile.smtp_username || profile.from_address || profile.imap_username || "";
+  $("accountPassword").value = "";
+  $("clearAccountPassword").checked = false;
   $("smtpPassword").value = "";
   $("imapPassword").value = "";
   $("clearSmtpPassword").checked = false;
   $("clearImapPassword").checked = false;
+  if (profile.smtp_password_set && profile.imap_password_set) {
+    $("accountPasswordConfigured").textContent = "A password is saved. Leave this blank to keep it.";
+  } else if (profile.smtp_password_set || profile.imap_password_set) {
+    $("accountPasswordConfigured").textContent = "A partial password is saved. Enter a password to use for both SMTP and IMAP, or leave blank to keep current.";
+  } else {
+    $("accountPasswordConfigured").textContent = "No password is saved.";
+  }
   $("smtpPasswordConfigured").textContent = profile.smtp_password_set
     ? "A password is saved. Leave this blank to keep it."
     : "No password is saved.";
   $("imapPasswordConfigured").textContent = profile.imap_password_set
     ? "A password is saved. Leave this blank to keep it."
     : "No password is saved.";
+  setCustomCredentialsMode(profileUsesCustomCredentials(profile));
   $("defaultEmailProfileLabel").textContent = profile.id === defaultEmailProfileId ? "Default for new sends" : "";
   $("setDefaultEmailProfileBtn").disabled = profile.id === defaultEmailProfileId;
   $("deleteEmailProfileBtn").disabled = emailProfiles.length <= 1;
@@ -433,15 +491,24 @@ async function saveAppSettings(event) {
   button.textContent = "Saving…";
   showStatus("settingsSaveStatus", "Saving application settings…", "");
   let profileSaved = false;
+  const useCustom = $("useCustomCredentials").checked;
+  const simpleEmail = $("accountEmail").value;
+  const simplePassword = $("accountPassword").value;
+  const clearSimplePassword = $("clearAccountPassword").checked;
   const profilePayload = {
     name: $("emailProfileName").value,
     smtp_host: $("smtpHost").value, smtp_port: $("smtpPort").value,
-    smtp_use_tls: $("smtpUseTls").checked, smtp_username: $("smtpUsername").value,
-    smtp_password: $("smtpPassword").value, clear_smtp_password: $("clearSmtpPassword").checked,
-    from_address: $("fromAddress").value, imap_host: $("imapHost").value,
+    smtp_use_tls: $("smtpUseTls").checked,
+    smtp_username: useCustom ? $("smtpUsername").value : simpleEmail,
+    smtp_password: useCustom ? $("smtpPassword").value : simplePassword,
+    clear_smtp_password: useCustom ? $("clearSmtpPassword").checked : clearSimplePassword,
+    from_address: useCustom ? $("fromAddress").value : simpleEmail,
+    imap_host: $("imapHost").value,
     imap_port: $("imapPort").value, imap_security: $("imapSecurity").value,
-    imap_username: $("imapUsername").value, imap_password: $("imapPassword").value,
-    clear_imap_password: $("clearImapPassword").checked, imap_mailbox: $("imapMailbox").value,
+    imap_username: useCustom ? $("imapUsername").value : simpleEmail,
+    imap_password: useCustom ? $("imapPassword").value : simplePassword,
+    clear_imap_password: useCustom ? $("clearImapPassword").checked : clearSimplePassword,
+    imap_mailbox: $("imapMailbox").value,
     imap_poll_seconds: $("imapPollSeconds").value
   };
   const settingsPayload = {

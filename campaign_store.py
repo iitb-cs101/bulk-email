@@ -20,7 +20,7 @@ from pathlib import Path
 GLOBAL_SETTING_DEFAULTS = {
     "send_delay_seconds": "0.5",
     "batch_size": "50",
-    "batch_pause_seconds": "10",
+    "batch_pause_seconds": "1",
     "max_upload_bytes": str(300 * 1024 * 1024),
 }
 
