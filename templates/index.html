@@ -154,9 +154,15 @@
 <div class="status" id="testResult"></div>
 </section></div>
 <div class="step-section" id="step-send"><section class="panel form-panel"><div class="section-heading"><div><span class="section-kicker">STEP 4</span><h2>Review and send</h2><p>Check the recipients, attachments and sending status.</p></div><span class="section-icon">✓</span></div>
-<div class="summary" id="sendSummary">Upload a CSV and validate the template first.</div>
+<div class="summary" id="sendSummary">Upload a CSV and validate your email content first.</div>
 <label for="sendProfileSelect">Send using profile</label><select class="text-input" id="sendProfileSelect"></select>
-<button class="primary" disabled="" id="reviewBtn">Review recipients</button>
+<div class="hidden" id="inlineReviewArea">
+<div id="reviewSummary"></div>
+<div id="reviewWarnings"></div>
+<div class="table-wrap review-table-wrap"><table class="csv-table"><thead><tr><th>Row</th><th>Identifier</th><th>Recipient</th><th>Attachments</th></tr></thead><tbody id="reviewRows"></tbody></table></div>
+<label class="confirm-line"><input id="confirmReview" type="checkbox"/> I have checked the recipients and their attachments.</label>
+<button class="danger" disabled="" id="confirmReviewSend" type="button">Confirm and send emails</button>
+</div>
 <div class="hidden" id="progressArea">
 <div class="progress-track"><div id="progressBar"></div></div>
 <div id="progressText"></div>
@@ -294,7 +300,6 @@
 </div>
 </main>
 </div>
-<div class="modal hidden" id="reviewModal"><div class="modal-content review-modal"><button class="close" id="closeReviewModal">×</button><h2>Recipient-wise final review</h2><div id="reviewSummary"></div><div id="reviewWarnings"></div><div class="table-wrap review-table-wrap"><table class="csv-table"><thead><tr><th>Row</th><th>Identifier</th><th>Recipient</th><th>Attachments</th></tr></thead><tbody id="reviewRows"></tbody></table></div><label class="confirm-line"><input id="confirmReview" type="checkbox"/> I have checked the recipients and their attachments.</label><button class="danger" disabled="" id="confirmReviewSend">Confirm and send emails</button></div></div>
 <div class="modal hidden" id="previewModal"><div class="modal-content"><button class="close" id="closeModal">×</button><h2>Email preview</h2><div class="tabs" id="previewTabs"></div><div id="previewContent"></div></div></div>
 <div class="modal hidden" id="historyDetailsModal" role="dialog" aria-modal="true" aria-labelledby="historyDetailsTitle"><div class="modal-content review-modal"><button class="close" id="closeHistoryDetailsModal" aria-label="Close">×</button><h2 id="historyDetailsTitle">Recipient details</h2><p class="muted" id="historyDetailsSummary"></p><div class="history-details-toolbar"><label for="historyDetailsSearch">Filter recipients</label><input class="text-input" id="historyDetailsSearch" type="search" placeholder="Search email, status, attempts or details"><span aria-live="polite" class="muted" id="historyDetailsResultCount"></span></div><div class="table-wrap review-table-wrap" id="historyDetailsTable"></div></div></div>
 <div class="modal hidden" id="confirmActionModal" role="alertdialog" aria-modal="true" aria-labelledby="confirmActionTitle" aria-describedby="confirmActionMessage"><div class="modal-content confirm-action-card"><button class="close" id="closeConfirmAction" type="button" aria-label="Close confirmation">×</button><div class="confirm-action-icon" aria-hidden="true">!</div><h2 id="confirmActionTitle">Confirm deletion</h2><p id="confirmActionMessage"></p><div class="confirm-action-buttons"><button class="secondary" id="cancelConfirmAction" type="button">Cancel</button><button class="confirm-action-delete" id="confirmActionButton" type="button">Delete</button></div></div></div>

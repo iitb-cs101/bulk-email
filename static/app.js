@@ -64,9 +64,8 @@ document.addEventListener("DOMContentLoaded", () => {
   $("validateBtn").onclick = validate;
   $("previewBtn").onclick = preview;
   $("testBtn").onclick = testEmail;
-  $("reviewBtn").onclick = openRecipientReview;
   $("confirmReviewSend").onclick = sendEmails;
-  $("confirmReview").onchange = e => $("confirmReviewSend").disabled = !e.target.checked || reviewBlocked;
+  $("confirmReview").onchange = updateConfirmSendButton;
   ["commonFiles", "archiveFiles"].forEach(id => $(id).addEventListener("change", () => {
     attachmentsDirty = true;
     invalidateValidation();
@@ -86,7 +85,6 @@ document.addEventListener("DOMContentLoaded", () => {
   $("retrySelectedBtn").onclick = retrySelectedFailures;
   $("startNewSendBtn").onclick = resetQuickSend;
   $("closeModal").onclick = closeModal;
-  $("closeReviewModal").onclick = closeReviewModal;
   $("closeHistoryDetailsModal").onclick = closeHistoryDetailsModal;
   $("historyDetailsModal").addEventListener("click", event => {
     if (event.target === $("historyDetailsModal")) closeHistoryDetailsModal();
@@ -140,7 +138,6 @@ document.addEventListener("DOMContentLoaded", () => {
   $("stepBack").onclick = () => showStep(Math.max(0, activeStep - 1));
   $("stepNext").onclick = () => {
     if (activeStep < 3) showStep(activeStep + 1);
-    else openRecipientReview();
   };
   $("mobileMenu").onclick = () => document.body.classList.toggle("sidebar-open");
   window.addEventListener("hashchange", () => {
@@ -238,7 +235,7 @@ function resetQuickSend() {
   showStatus("testResult", "", "");
 
   if (defaultEmailProfileId) selectSendingProfile(defaultEmailProfileId);
-  $("reviewBtn").disabled = true;
+  clearInlineReview();
   $("progressArea").classList.add("hidden");
   $("progressBar").style.width = "0%";
   showStatus("progressText", "", "");
@@ -251,7 +248,6 @@ function resetQuickSend() {
   $("logLink").href = "#";
   $("logLink").classList.add("hidden");
   $("startNewSendBtn").classList.add("hidden");
-  closeReviewModal();
   closeModal();
   updateSummary();
   showStep(0);
@@ -343,6 +339,7 @@ function selectSendingProfile(profileId) {
   selectedEmailProfileId = profileId;
   $("sendProfileSelect").value = profileId;
   $("testProfileSelect").value = profileId;
+  if (activeStep === 3 && token && !quickSendJobId) loadInlineRecipientReview();
 }
 
 async function loadEmailProfiles(editorProfileId = editingEmailProfileId) {
@@ -513,8 +510,12 @@ function showStep(index) {
     link.setAttribute("aria-current", i === activeStep ? "step" : "false");
   });
   $("stepBack").disabled = activeStep === 0;
-  $("stepNext").textContent = activeStep === 3 ? "Review recipients →" : "Continue →";
-  if (activeStep === 3) updateSummary();
+  $("stepNext").classList.toggle("hidden", activeStep === 3);
+  $("stepNext").textContent = "Continue →";
+  if (activeStep === 3) {
+    updateSummary();
+    loadInlineRecipientReview();
+  }
 }
 
 function renderRetryState(area, heading, message, retry) {
@@ -619,9 +620,9 @@ function renderFileSelection(inputId, selectionId) {
 
 function invalidateValidation() {
   validated = false;
-  if (!$("reviewModal").classList.contains("hidden")) closeReviewModal();
   $("validation").innerHTML = "";
-  $("reviewBtn").disabled = true;
+  $("confirmReview").checked = false;
+  $("confirmReviewSend").disabled = true;
   updateSummary();
 }
 
@@ -660,7 +661,7 @@ async function uploadCsv({fromContactGroup = false} = {}) {
     attachmentsDirty = false;
     $("processAttachmentsBtn").disabled = false;
     $("clearAttachmentsBtn").disabled = false;
-    $("reviewBtn").disabled = true;
+    clearInlineReview();
     updateSummary();
   } catch (err) {
     showStatus("csvInfo", `Upload failed: ${err.message}`, "error");
@@ -878,14 +879,13 @@ async function validate() {
   if (data.empty_email_count) messages.push(`${data.empty_email_count} row(s) have a blank Email field.`);
   if (!messages.length) {
     validated = true;
-    showValidation(`✓ Valid. ${data.row_count} email(s) ready for recipient review.`, "success");
-    $("reviewBtn").disabled = false;
+    showValidation(`✓ Valid. ${data.row_count} email(s) ready for review and sending.`, "success");
   } else {
     validated = false;
     showValidation("⚠ " + messages.join("<br>"), "error");
-    $("reviewBtn").disabled = true;
   }
   updateSummary();
+  if (activeStep === 3 && !quickSendJobId) loadInlineRecipientReview();
 }
 
 async function preview() {
@@ -932,7 +932,25 @@ function showPreview(index) {
   $("previewContent").replaceChildren(box);
 }
 function closeModal() { $("previewModal").classList.add("hidden"); }
-function closeReviewModal() { $("reviewModal").classList.add("hidden"); }
+
+function clearInlineReview() {
+  reviewBlocked = false;
+  $("reviewSummary").innerHTML = "";
+  $("reviewWarnings").innerHTML = "";
+  $("reviewRows").innerHTML = "";
+  $("confirmReview").checked = false;
+  $("confirmReview").disabled = true;
+  $("confirmReviewSend").disabled = true;
+  $("inlineReviewArea").classList.add("hidden");
+}
+
+function updateConfirmSendButton() {
+  const sendingProfile = emailProfiles.find(profile => profile.id === selectedEmailProfileId);
+  const canConfirm = Boolean(validated && !attachmentsDirty && !reviewBlocked && sendingProfile);
+  $("confirmReview").disabled = !canConfirm;
+  if (!canConfirm) $("confirmReview").checked = false;
+  $("confirmReviewSend").disabled = !canConfirm || !$("confirmReview").checked;
+}
 
 async function testEmail() {
   if (!token) return showStatus("testResult", "Upload a CSV first.", "error");
@@ -949,25 +967,61 @@ async function testEmail() {
   showStatus("testResult", res.ok ? "✓ " + data.message : "✗ " + data.error, res.ok ? "success" : "error");
 }
 
-async function openRecipientReview() {
-  if (!validated) return showValidation("Validate the email before reviewing recipients.", "error");
+async function loadInlineRecipientReview() {
+  if (!token || quickSendJobId) {
+    clearInlineReview();
+    return;
+  }
+  const activeToken = token;
   const sendingProfile = emailProfiles.find(profile => profile.id === selectedEmailProfileId);
-  if (!sendingProfile) return showValidation("Select a sending profile before reviewing recipients.", "error");
-  const res = await fetch(`/api/review/${token}`);
-  const data = await res.json();
-  if (!res.ok) return showValidation(data.error || "Could not load recipient review.", "error");
+  let data;
+  try {
+    const res = await fetch(`/api/review/${activeToken}`);
+    data = await res.json();
+    if (token !== activeToken || quickSendJobId) return;
+    if (!res.ok) {
+      $("inlineReviewArea").classList.remove("hidden");
+      $("reviewSummary").innerHTML = "";
+      $("reviewRows").innerHTML = "";
+      $("reviewWarnings").innerHTML = `<div class="error">${escapeHtml(data.error || "Could not load recipient review.")}</div>`;
+      reviewBlocked = true;
+      updateConfirmSendButton();
+      return;
+    }
+  } catch (err) {
+    if (token !== activeToken || quickSendJobId) return;
+    $("inlineReviewArea").classList.remove("hidden");
+    $("reviewWarnings").innerHTML = `<div class="error">${escapeHtml(err.message || "Could not load recipient review.")}</div>`;
+    reviewBlocked = true;
+    updateConfirmSendButton();
+    return;
+  }
+
   reviewBlocked = data.ambiguous.length > 0;
+  const warnings = [];
+  if (!validated) {
+    warnings.push(`<div class="warning">Validate your email content on <strong>Step 3 (Compose)</strong> before confirming and sending.</div>`);
+  }
+  if (attachmentsDirty) {
+    warnings.push(`<div class="warning">Attachment files or identifier changed. Click <strong>Process attachments</strong> on Step 2 before sending.</div>`);
+  }
+  if (!sendingProfile) {
+    warnings.push(`<div class="error">Select a sending profile before sending.</div>`);
+  }
   if (reviewBlocked) {
-    $("reviewWarnings").innerHTML = `<div class="error"><strong>Sending is blocked:</strong> duplicate identifiers make these attachments ambiguous.<br>${data.ambiguous.map(x => escapeHtml(x.filename)).join(", ")}</div>`;
-    $("confirmReviewSend").disabled = true;
-  } else {
-    $("reviewWarnings").innerHTML = "";
+    warnings.push(`<div class="error"><strong>Sending is blocked:</strong> duplicate identifiers make these attachments ambiguous.<br>${data.ambiguous.map(x => escapeHtml(x.filename)).join(", ")}</div>`);
   }
-  const common = data.common_attachments.length ? data.common_attachments.map(escapeHtml).join(", ") : "None";
-  $("reviewSummary").innerHTML = `<p><strong>Sending profile:</strong> ${escapeHtml(sendingProfile.name)} (${escapeHtml(sendingProfile.from_address || sendingProfile.smtp_username)})</p><p><strong>${data.recipient_count}</strong> recipients · <strong>${data.common_attachments.length}</strong> common attachment(s) · <strong>${data.personalised_file_count}</strong> personalised file(s)</p><p class="help-text">Common files: ${common}</p>`;
   if (data.unmatched.length) {
-    $("reviewWarnings").innerHTML += `<div class="warning"><strong>Unmatched files (${data.unmatched.length})</strong>: ${data.unmatched.map(escapeHtml).join(", ")}. These files will not be sent.</div>`;
+    warnings.push(`<div class="warning"><strong>Unmatched files (${data.unmatched.length})</strong>: ${data.unmatched.map(escapeHtml).join(", ")}. These files will not be sent.</div>`);
   }
+  $("reviewWarnings").innerHTML = warnings.join("");
+
+  const common = data.common_attachments.length ? data.common_attachments.map(escapeHtml).join(", ") : "None";
+  const profileLine = sendingProfile
+    ? `<p><strong>Sending profile:</strong> ${escapeHtml(sendingProfile.name)} (${escapeHtml(sendingProfile.from_address || sendingProfile.smtp_username)})</p>`
+    : "";
+  $("reviewSummary").innerHTML = `${profileLine}<p><strong>${data.recipient_count}</strong> recipients · <strong>${data.common_attachments.length}</strong> common attachment(s) · <strong>${data.personalised_file_count}</strong> personalised file(s)</p><p class="help-text">Common files: ${common}</p>`;
+
   const tbody = $("reviewRows");
   tbody.innerHTML = "";
   data.recipients.forEach(r => {
@@ -976,24 +1030,29 @@ async function openRecipientReview() {
     tr.innerHTML = `<td>${r.row_number}</td><td>${escapeHtml(r.identifier || "—")}</td><td>${escapeHtml(r.name || r.email)}<br><span class="muted">${escapeHtml(r.email)}</span></td><td>${attachmentText}</td>`;
     tbody.appendChild(tr);
   });
+
   $("confirmReview").checked = false;
-  $("confirmReviewSend").disabled = true;
-  $("reviewModal").classList.remove("hidden");
+  updateConfirmSendButton();
+  $("inlineReviewArea").classList.remove("hidden");
 }
 
 async function sendEmails() {
-  if (!$("confirmReview").checked) return;
+  if (!$("confirmReview").checked || reviewBlocked || !validated || attachmentsDirty) return;
+  $("confirmReviewSend").disabled = true;
   const res = await fetch("/api/send", {
     method: "POST", headers: {"Content-Type": "application/json"},
     body: JSON.stringify({token, body: bodyHtml(), subject: $("subject").value,
       profile_id: selectedEmailProfileId})
   });
   const data = await res.json();
-  if (!res.ok) return showValidation(data.error || "Could not start sending.", "error");
-  closeReviewModal();
+  if (!res.ok) {
+    $("reviewWarnings").innerHTML = `<div class="error">${escapeHtml(data.error || "Could not start sending.")}</div>`;
+    updateConfirmSendButton();
+    return;
+  }
   quickSendJobId = data.job_id;
   quickSendRunFinished = false;
-  $("reviewBtn").disabled = true;
+  $("inlineReviewArea").classList.add("hidden");
   $("cancelBtn").disabled = false;
   $("logLink").classList.add("hidden");
   $("startNewSendBtn").classList.add("hidden");
@@ -1233,7 +1292,7 @@ async function openCampaign(id) {
   if (data.attachment_identifier) $("identifierColumn").value = data.attachment_identifier;
   attachmentsDirty = false; validated = false;
   $("processAttachmentsBtn").disabled = false; $("clearAttachmentsBtn").disabled = false;
-  $("reviewBtn").disabled = true;
+  clearInlineReview();
   const common = data.common_attachments.length ? data.common_attachments.join(", ") : "None";
   showStatus("attachmentStatus", `${data.common_attachments.length} common attachment(s), ${data.personalised_file_count} personalised file(s) loaded.`, "success");
   renderAttachmentReport({common_count: data.common_attachments.length,

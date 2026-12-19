@@ -348,7 +348,7 @@ def parse_csv(file_storage):
     sample = text[:8192]
 
     try:
-        dialect = csv.Sniffer().sniff(sample)
+        dialect = csv.Sniffer().sniff(sample, delimiters=",;\t|")
     except csv.Error:
         dialect = csv.excel
 
@@ -356,9 +356,17 @@ def parse_csv(file_storage):
     headers = reader.fieldnames or []
     headers = [h.strip() if h else "" for h in headers]
     rows = []
-    for raw_row in reader:
+    for row_number, raw_row in enumerate(reader, start=2):
         row = {}
         for key, value in raw_row.items():
+            if key is None:
+                extras = [str(item).strip() for item in (value or []) if str(item or "").strip()]
+                if extras:
+                    raise ValueError(
+                        f"Row {row_number} has extra column(s) without a header. "
+                        "Wrap values containing commas in quotes or add a column header."
+                    )
+                continue
             clean_key = key.strip() if key else ""
             row[clean_key] = (value or "").strip()
         if any(v != "" for v in row.values()):
