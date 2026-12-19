@@ -243,10 +243,14 @@
         <div><label for="emailProfileName">Profile name</label><input class="text-input" id="emailProfileName" maxlength="80" type="text"></div>
       </div>
       <div class="button-row profile-actions">
-        <button class="button-secondary" id="addEmailProfileBtn" type="button">＋ Add profile</button>
+        <button class="button-secondary" id="addEmailProfileBtn" type="button">＋ New profile</button>
         <button class="button-secondary" id="setDefaultEmailProfileBtn" type="button">Set as default</button>
         <button class="danger-outline" id="deleteEmailProfileBtn" type="button">Delete profile</button>
         <span class="read-only-tag" id="defaultEmailProfileLabel"></span>
+      </div>
+      <div class="new-profile-banner hidden" id="newProfileBanner">
+        <span><strong>Creating a new profile</strong> — Enter the profile name, email address, and password below, then click <strong>Create profile</strong>.</span>
+        <button class="button-secondary" id="cancelNewProfileBtn" type="button">Cancel</button>
       </div>
       <div class="account-credentials-box">
         <div id="accountSimpleCredentials">

@@ -200,6 +200,28 @@ class EmailProfileTests(unittest.TestCase):
         self.assertEqual(response.status_code, 409)
         self.assertIsNotNone(self.store.get_email_profile(second_profile["id"]))
 
+    def test_create_profile_directly_with_full_settings_does_not_copy_existing_password(self):
+        response = self.client.post("/api/profiles", json={
+            "name": "Course Staff",
+            "smtp_host": "smtp.course.test", "smtp_port": 587, "smtp_use_tls": True,
+            "smtp_username": "course@example.test", "smtp_password": "",
+            "from_address": "course@example.test",
+            "imap_host": "imap.course.test", "imap_port": 993, "imap_security": "SSL_TLS",
+            "imap_username": "course@example.test", "imap_password": "",
+            "imap_mailbox": "INBOX", "imap_poll_seconds": 60,
+        })
+
+        self.assertEqual(response.status_code, 201)
+        created = response.json["profile"]
+        self.assertEqual(created["name"], "Course Staff")
+        self.assertEqual(created["smtp_host"], "smtp.course.test")
+        self.assertEqual(created["smtp_username"], "course@example.test")
+        self.assertFalse(created["smtp_password_set"])
+        self.assertFalse(created["imap_password_set"])
+        stored = self.store.get_email_profile(created["id"])
+        self.assertEqual(stored["smtp_password"], "")
+        self.assertEqual(stored["imap_password"], "")
+
 
 if __name__ == "__main__":
     unittest.main()

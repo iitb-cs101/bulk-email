@@ -1205,7 +1205,19 @@ def list_email_profiles():
 @app.post("/api/profiles")
 def create_email_profile():
     data = request.get_json(silent=True) or {}
+    if not isinstance(data, dict):
+        return jsonify(error="Profile settings must be sent as a JSON object."), 400
     profiles, default_id = ensure_email_profiles()
+    profile_id = uuid.uuid4().hex
+    if "smtp_host" in data:
+        try:
+            name, values = normalized_email_profile(data, existing=None)
+            profile = store.save_email_profile(profile_id, name, values)
+        except ValueError as exc:
+            return jsonify(error=str(exc)), 400
+        sync_profile_bounce_monitors()
+        return jsonify(profile=public_email_profile(profile)), 201
+
     try:
         source_id = requested_email_profile_id(data.get("clone_from_id"), default_id)
     except ValueError as exc:
@@ -1224,7 +1236,6 @@ def create_email_profile():
         while name.casefold() in existing_names:
             suffix += 1
             name = f"Profile {suffix}"
-    profile_id = uuid.uuid4().hex
     values = {key: source[key] for key in (
         "smtp_host", "smtp_port", "smtp_use_tls", "smtp_username", "smtp_password", "from_address",
         "imap_host", "imap_port", "imap_security", "imap_username", "imap_password",

@@ -27,6 +27,8 @@ let emailProfiles = [];
 let defaultEmailProfileId = "";
 let selectedEmailProfileId = "";
 let editingEmailProfileId = "";
+let isCreatingNewProfile = false;
+let previousEditingProfileId = "";
 const MEBIBYTE = 1024 * 1024;
 
 const $ = id => document.getElementById(id);
@@ -121,10 +123,15 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   });
   $("historyDetailsSearch").addEventListener("input", renderHistoryRecipientDetails);
-  $("emailProfileSelect").addEventListener("change", () => renderEmailProfile($("emailProfileSelect").value));
+  $("emailProfileSelect").addEventListener("change", () => {
+    const selected = $("emailProfileSelect").value;
+    if (selected === "__new__") return;
+    renderEmailProfile(selected);
+  });
   $("testProfileSelect").addEventListener("change", event => selectSendingProfile(event.target.value));
   $("sendProfileSelect").addEventListener("change", event => selectSendingProfile(event.target.value));
-  $("addEmailProfileBtn").onclick = addEmailProfile;
+  $("addEmailProfileBtn").onclick = startNewEmailProfile;
+  $("cancelNewProfileBtn").onclick = cancelNewEmailProfile;
   $("setDefaultEmailProfileBtn").onclick = setDefaultEmailProfile;
   $("deleteEmailProfileBtn").onclick = deleteEmailProfile;
   $("useCustomCredentials").addEventListener("change", event => {
@@ -336,9 +343,23 @@ function setCustomCredentialsMode(useCustom, {sync = false} = {}) {
   $("imapUsingAccountNote").classList.toggle("hidden", Boolean(useCustom));
 }
 
+function removeNewProfileOption() {
+  const opt = $("emailProfileSelect").querySelector('option[value="__new__"]');
+  if (opt) opt.remove();
+}
+
 function renderEmailProfile(profileId) {
   const profile = emailProfiles.find(item => item.id === profileId);
   if (!profile) return;
+  isCreatingNewProfile = false;
+  removeNewProfileOption();
+  $("newProfileBanner").classList.add("hidden");
+  $("addEmailProfileBtn").disabled = false;
+  $("saveEnvSettingsBtn").textContent = "Save settings";
+  $("accountPassword").placeholder = "Leave blank to keep the saved password";
+  $("smtpPassword").placeholder = "Leave blank to keep the saved password";
+  $("imapPassword").placeholder = "Leave blank to keep the saved password";
+  $("emailProfileName").placeholder = "";
   editingEmailProfileId = profile.id;
   $("emailProfileSelect").value = profile.id;
   $("emailProfileName").value = profile.name;
@@ -377,6 +398,69 @@ function renderEmailProfile(profileId) {
   $("deleteEmailProfileBtn").disabled = emailProfiles.length <= 1;
 }
 
+function startNewEmailProfile() {
+  previousEditingProfileId = editingEmailProfileId || defaultEmailProfileId;
+  isCreatingNewProfile = true;
+  removeNewProfileOption();
+  const newOpt = document.createElement("option");
+  newOpt.value = "__new__";
+  newOpt.textContent = "New profile (unsaved)";
+  $("emailProfileSelect").prepend(newOpt);
+  $("emailProfileSelect").value = "__new__";
+
+  $("newProfileBanner").classList.remove("hidden");
+  $("addEmailProfileBtn").disabled = true;
+  $("setDefaultEmailProfileBtn").disabled = true;
+  $("deleteEmailProfileBtn").disabled = true;
+  $("defaultEmailProfileLabel").textContent = "";
+  $("saveEnvSettingsBtn").textContent = "Create profile";
+
+  $("emailProfileName").value = "";
+  $("emailProfileName").placeholder = "e.g. CS101 Course Staff";
+  $("accountEmail").value = "";
+  $("accountPassword").value = "";
+  $("accountPassword").placeholder = "Enter account password";
+  $("clearAccountPassword").checked = false;
+  $("accountPasswordConfigured").textContent = "Enter the password for this new profile.";
+
+  $("smtpHost").value = "smtp.cse.iitb.ac.in";
+  $("smtpPort").value = "25";
+  $("smtpUseTls").checked = true;
+  $("smtpUsername").value = "";
+  $("smtpPassword").value = "";
+  $("smtpPassword").placeholder = "Enter SMTP password";
+  $("clearSmtpPassword").checked = false;
+  $("smtpPasswordConfigured").textContent = "No password is saved.";
+  $("fromAddress").value = "";
+
+  $("imapHost").value = "imap.cse.iitb.ac.in";
+  $("imapPort").value = "993";
+  $("imapSecurity").value = "SSL_TLS";
+  $("imapUsername").value = "";
+  $("imapPassword").value = "";
+  $("imapPassword").placeholder = "Enter IMAP password";
+  $("clearImapPassword").checked = false;
+  $("imapPasswordConfigured").textContent = "No password is saved.";
+  $("imapMailbox").value = "INBOX";
+  $("imapPollSeconds").value = "60";
+
+  setCustomCredentialsMode(false);
+  $("connectionTestResults").classList.add("hidden");
+  $("connectionTestResults").innerHTML = "";
+  showStatus("settingsSaveStatus", "", "");
+  $("emailProfileName").focus();
+}
+
+function cancelNewEmailProfile() {
+  isCreatingNewProfile = false;
+  removeNewProfileOption();
+  const restoreId = emailProfiles.some(item => item.id === previousEditingProfileId)
+    ? previousEditingProfileId
+    : (defaultEmailProfileId || (emailProfiles[0] && emailProfiles[0].id));
+  if (restoreId) renderEmailProfile(restoreId);
+  showStatus("settingsSaveStatus", "", "");
+}
+
 function selectSendingProfile(profileId) {
   if (!emailProfiles.some(profile => profile.id === profileId)) return;
   selectedEmailProfileId = profileId;
@@ -397,29 +481,6 @@ async function loadEmailProfiles(editorProfileId = editingEmailProfileId) {
   updateProfileOptions($("testProfileSelect"), selectedEmailProfileId || defaultEmailProfileId);
   selectSendingProfile($("sendProfileSelect").value);
   renderEmailProfile(editorId);
-}
-
-async function addEmailProfile() {
-  const button = $("addEmailProfileBtn");
-  button.disabled = true;
-  try {
-    const response = await fetch("/api/profiles", {
-      method: "POST",
-      headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({
-        name: $("emailProfileName").value.trim(),
-        clone_from_id: editingEmailProfileId
-      })
-    });
-    const data = await response.json();
-    if (!response.ok) throw new Error(data.error || "Could not create an email profile.");
-    await loadEmailProfiles(data.profile.id);
-    showStatus("settingsSaveStatus", "Profile created from the selected profile. Change its account details and save.", "success");
-  } catch (error) {
-    showStatus("settingsSaveStatus", error.message, "error");
-  } finally {
-    button.disabled = false;
-  }
 }
 
 async function setDefaultEmailProfile() {
@@ -515,7 +576,10 @@ async function testSettingsConnection() {
     const response = await fetch("/api/settings/test-connection", {
       method: "POST",
       headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({...buildProfileFormPayload(), profile_id: editingEmailProfileId})
+      body: JSON.stringify({
+        ...buildProfileFormPayload(),
+        profile_id: isCreatingNewProfile ? "" : editingEmailProfileId
+      })
     });
     const data = await response.json();
     if (!response.ok) {
@@ -540,7 +604,10 @@ async function sendSelfTestEmail() {
     const response = await fetch("/api/settings/test-email", {
       method: "POST",
       headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({...buildProfileFormPayload(), profile_id: editingEmailProfileId})
+      body: JSON.stringify({
+        ...buildProfileFormPayload(),
+        profile_id: isCreatingNewProfile ? "" : editingEmailProfileId
+      })
     });
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || "Could not send test email.");
@@ -555,10 +622,11 @@ async function sendSelfTestEmail() {
 
 async function saveAppSettings(event) {
   event.preventDefault();
+  const creating = isCreatingNewProfile;
   const button = $("saveEnvSettingsBtn");
   button.disabled = true;
-  button.textContent = "Saving…";
-  showStatus("settingsSaveStatus", "Saving application settings…", "");
+  button.textContent = creating ? "Creating…" : "Saving…";
+  showStatus("settingsSaveStatus", creating ? "Creating email profile…" : "Saving application settings…", "");
   let profileSaved = false;
   const profilePayload = buildProfileFormPayload();
   const settingsPayload = {
@@ -567,26 +635,37 @@ async function saveAppSettings(event) {
     max_upload_bytes: String(Math.round(Number($("maxUploadMib").value) * MEBIBYTE))
   };
   try {
-    const profileResponse = await fetch(`/api/profiles/${encodeURIComponent(editingEmailProfileId)}`, {
-      method: "PUT", headers: {"Content-Type": "application/json"}, body: JSON.stringify(profilePayload)
+    const profileUrl = creating
+      ? "/api/profiles"
+      : `/api/profiles/${encodeURIComponent(editingEmailProfileId)}`;
+    const profileResponse = await fetch(profileUrl, {
+      method: creating ? "POST" : "PUT",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify(profilePayload)
     });
     const profileData = await profileResponse.json();
-    if (!profileResponse.ok) throw new Error(profileData.error || "Could not save the email profile.");
+    if (!profileResponse.ok) throw new Error(profileData.error || (creating ? "Could not create the email profile." : "Could not save the email profile."));
     profileSaved = true;
+    if (creating && profileData.profile && profileData.profile.id) {
+      editingEmailProfileId = profileData.profile.id;
+      isCreatingNewProfile = false;
+    }
     const response = await fetch("/api/settings", {
       method: "PUT", headers: {"Content-Type": "application/json"}, body: JSON.stringify(settingsPayload)
     });
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || "Could not save sending controls.");
     await loadAppSettings();
-    showStatus("settingsSaveStatus", "Email profile and sending controls saved.", "success");
+    showStatus("settingsSaveStatus", creating
+      ? `Profile “${profileData.profile.name}” created and saved.`
+      : "Email profile and sending controls saved.", "success");
   } catch (error) {
     showStatus("settingsSaveStatus", profileSaved
       ? `Email profile saved, but sending controls could not be saved: ${error.message}`
       : error.message, "error");
   } finally {
     button.disabled = false;
-    button.textContent = "Save settings";
+    button.textContent = isCreatingNewProfile ? "Create profile" : "Save settings";
   }
 }
 

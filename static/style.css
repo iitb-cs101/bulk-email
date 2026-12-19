@@ -262,6 +262,8 @@ body { background:var(--canvas); color:var(--ink); font-family:Inter,ui-sans-ser
 .email-profile-manager { margin:0 0 16px; }
 .profile-actions { margin-top:12px; }
 .profile-actions .read-only-tag { margin-left:auto; }
+.new-profile-banner { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; margin-top:12px; padding:10px 12px; border-radius:8px; background:#edf4fd; border:1px solid #c5daf4; color:#1f4370; font-size:12px; }
+.new-profile-banner button { margin:0; padding:6px 12px; font-size:12px; }
 .account-credentials-box { margin-top:14px; padding-top:14px; border-top:1px solid #edf0f4; }
 .custom-credentials-toggle { margin-top:10px; font-weight:500; color:#485a70; }
 .credentials-sync-note { margin:10px 0 8px; padding:8px 10px; border-radius:6px; background:#f5f8fb; border:1px solid #e7edf4; color:#5a6b80; font-size:11px; line-height:1.45; }
