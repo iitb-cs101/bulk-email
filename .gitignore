@@ -4,3 +4,5 @@ __pycache__/
 uploads/
 send_logs/
 *.pyc
+bulk_email.sqlite3
+campaign_data/
