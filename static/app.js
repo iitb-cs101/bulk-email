@@ -36,12 +36,20 @@ document.addEventListener("DOMContentLoaded", () => {
     ["archiveFiles", "archiveFilesDropzone", "archiveFilesSelection"]
   ].forEach(([inputId, zoneId, selectionId]) => setupFilePicker(inputId, zoneId, selectionId));
 
+  const editorFormats = [
+    "bold", "italic", "underline", "strike",
+    "header", "list", "indent", "link", "blockquote"
+  ];
   quill = new Quill("#editor", {
-    theme: "snow", modules: { toolbar: "#toolbar" },
+    theme: "snow",
+    formats: editorFormats,
+    modules: { toolbar: "#toolbar", clipboard: { matchVisual: false } },
     placeholder: "Write your email here..."
   });
   templateQuill = new Quill("#templateEditor", {
-    theme: "snow", modules: { toolbar: "#templateToolbar" },
+    theme: "snow",
+    formats: editorFormats,
+    modules: { toolbar: "#templateToolbar", clipboard: { matchVisual: false } },
     placeholder: "Write the reusable email message here..."
   });
 
@@ -841,7 +849,7 @@ function showPreview(index) {
   frame.title = "Email body preview";
   frame.setAttribute("sandbox", "");
   frame.referrerPolicy = "no-referrer";
-  frame.srcdoc = `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:"></head><body style="font-family:Arial,sans-serif;color:#202124">${p.body}</body></html>`;
+  frame.srcdoc = `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:"><style>body{font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.5;color:#202124;}p{margin:0;}ul,ol{margin:0.4em 0;padding-left:1.5em;}blockquote{margin:0.5em 0;padding-left:1em;border-left:3px solid #d0d7de;color:#57606a;}</style></head><body>${p.body}</body></html>`;
   box.append(meta, frame);
   $("previewContent").replaceChildren(box);
 }

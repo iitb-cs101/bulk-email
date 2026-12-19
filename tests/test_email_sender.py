@@ -57,6 +57,24 @@ class EmailSenderFormattingTests(unittest.TestCase):
         full = "<html><body><p>Already wrapped</p></body></html>"
         self.assertEqual(wrap_html_document(full), full)
 
+    def test_wrap_html_document_normalizes_quill_paragraph_margins(self):
+        quill_html = (
+            '<p>Line 1</p>'
+            '<p><br></p>'
+            '<p style="margin-bottom: 16px; color: #333;">Line 2</p>'
+            '<pre>code</pre>'
+        )
+        wrapped = wrap_html_document(quill_html)
+        self.assertIn('<p style="margin:0;">Line 1</p>', wrapped)
+        self.assertIn('<p style="margin:0;"><br></p>', wrapped)
+        self.assertIn('<p style="margin:0; color: #333;">Line 2</p>', wrapped)
+        self.assertIn('<pre>code</pre>', wrapped)
+        self.assertNotIn('margin-bottom', wrapped)
+
+    def test_plain_text_collapses_quill_blank_paragraph_to_single_blank_line(self):
+        quill_html = "<p>Line 1</p><p><br></p><p>Line 2</p>"
+        self.assertEqual(html_to_plain_text(quill_html), "Line 1\n\nLine 2")
+
     def test_html_to_plain_text_ignores_style_and_script_tags(self):
         html = "<style>p { color: red; }</style><p>Hello <b>World</b></p><script>alert(1)</script>"
         self.assertEqual(html_to_plain_text(html), "Hello World")

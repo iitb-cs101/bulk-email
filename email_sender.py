@@ -101,16 +101,46 @@ def html_to_plain_text(html_body):
     return text or "This email contains an HTML message."
 
 
+_P_TAG_RE = re.compile(r"<p(?=\s|>|/>)([^>]*)>", re.IGNORECASE)
+_STYLE_ATTR_RE = re.compile(r"""(\sstyle\s*=\s*)(["'])(.*?)\2""", re.IGNORECASE | re.DOTALL)
+_MARGIN_DECL_RE = re.compile(r"(?:^|;)\s*margin(?:-(?:top|bottom))?\s*:[^;]*", re.IGNORECASE)
+
+
+def _normalize_quill_paragraphs(html_body):
+    """Add inline margin:0 on <p> tags so email clients match Quill's spacing."""
+    def replace_p(match):
+        attrs = match.group(1)
+        style_match = _STYLE_ATTR_RE.search(attrs)
+        if style_match:
+            prefix, quote, style_val = style_match.groups()
+            cleaned = _MARGIN_DECL_RE.sub("", style_val).strip(" ;")
+            new_style = f"margin:0; {cleaned};" if cleaned else "margin:0;"
+            new_attrs = attrs[:style_match.start()] + f"{prefix}{quote}{new_style}{quote}" + attrs[style_match.end():]
+            return f"<p{new_attrs}>"
+        return f'<p style="margin:0;"{attrs}>'
+
+    return _P_TAG_RE.sub(replace_p, html_body)
+
+
 def wrap_html_document(html_body):
     """Ensure the HTML MIME part is a complete HTML document with UTF-8 charset."""
     content = html_body or ""
     if re.search(r"<html\b", content, re.IGNORECASE):
         return content
+    normalized = _normalize_quill_paragraphs(content)
     return (
         "<!DOCTYPE html>\n"
         "<html>\n"
-        "<head><meta charset=\"utf-8\"></head>\n"
-        f"<body>{content}</body>\n"
+        "<head>\n"
+        "<meta charset=\"utf-8\">\n"
+        "<style>"
+        "body{font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.5;color:#202124;}"
+        "p{margin:0;}"
+        "ul,ol{margin:0.4em 0;padding-left:1.5em;}"
+        "blockquote{margin:0.5em 0;padding-left:1em;border-left:3px solid #d0d7de;color:#57606a;}"
+        "</style>\n"
+        "</head>\n"
+        f"<body style=\"font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.5;color:#202124;\">{normalized}</body>\n"
         "</html>\n"
     )
 
