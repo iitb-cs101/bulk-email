@@ -9,6 +9,7 @@ let currentJobId = null;
 let quickSendJobId = null;
 let quickSendRunFinished = false;
 let pollStatusTimer = null;
+let liveSendState = null;
 let validated = false;
 let attachmentsDirty = false;
 let reviewBlocked = false;
@@ -160,6 +161,7 @@ document.addEventListener("DOMContentLoaded", () => {
     if (activeStep < 3) goToStep(activeStep + 1);
   };
   $("mobileMenu").onclick = () => document.body.classList.toggle("sidebar-open");
+  $("liveSendPill").onclick = handleLiveSendPillClick;
   window.addEventListener("hashchange", () => {
     const page = location.hash.replace(/^#\/?/, "");
     if (page && document.getElementById(`page-${page}`)) navigateTo(page, false);
@@ -214,6 +216,9 @@ function resetQuickSend() {
   headers = [];
   currentPreviews = [];
   currentJobId = null;
+  if (liveSendState && liveSendState.finished && liveSendState.runId === quickSendJobId) {
+    hideLiveSendPill();
+  }
   quickSendJobId = null;
   quickSendRunFinished = false;
   validated = false;
@@ -292,7 +297,10 @@ function navigateTo(page, updateHash = true) {
   if (page === "campaigns") loadCampaigns();
   if (page === "contacts") loadContactGroups();
   if (page === "templates") loadTemplates();
-  if (page === "reports") { loadAnalytics(); loadSendHistory(); }
+  if (page === "reports") {
+    loadAnalytics(); loadSendHistory();
+    if (liveSendState && liveSendState.finished) hideLiveSendPill();
+  }
   if (page === "settings") loadAppSettings();
   if (page === "quick-send") showStep(activeStep);
 }
@@ -1299,6 +1307,81 @@ async function loadInlineRecipientReview() {
   $("inlineReviewArea").classList.remove("hidden");
 }
 
+function hideLiveSendPill() {
+  liveSendState = null;
+  const pill = $("liveSendPill");
+  if (!pill) return;
+  pill.classList.add("hidden");
+  pill.classList.remove("is-active", "is-done", "is-warning");
+}
+
+function updateLiveSendPill(runId, data) {
+  const pill = $("liveSendPill");
+  const text = $("liveSendPillText");
+  if (!pill || !text) return;
+  const status = data.status || "";
+  const processed = data.processed ?? ((data.sent || 0) + (data.bounced || 0) + (data.failed || 0));
+  const total = data.total || 0;
+  const active = isHistoryRunActive(status);
+  const finished = Boolean(data.finished) || ["completed", "completed_with_errors", "cancelled", "failed"].includes(status);
+
+  liveSendState = {runId, status, processed, total, finished};
+  pill.classList.remove("is-active", "is-done", "is-warning");
+
+  if (active) {
+    pill.classList.add("is-active");
+    if (status === "pausing") {
+      text.textContent = `Pausing ${processed} / ${total}…`;
+    } else if (status === "queued" && processed === 0) {
+      text.textContent = total ? `Starting send (0 / ${total})…` : "Starting send…";
+    } else {
+      text.textContent = `Sending ${processed} / ${total}…`;
+    }
+    pill.title = "View live sending progress";
+    pill.classList.remove("hidden");
+    return;
+  }
+
+  if (status === "paused") {
+    pill.classList.add("is-warning");
+    text.textContent = `Send paused (${processed} / ${total})`;
+    pill.title = "View paused send run";
+    pill.classList.remove("hidden");
+    return;
+  }
+
+  if (finished) {
+    const viewingThisRun =
+      (activePage === "quick-send" && activeStep === 3 && runId === quickSendJobId) ||
+      activePage === "reports";
+    if (viewingThisRun) {
+      hideLiveSendPill();
+      return;
+    }
+    const clean = status === "completed" && !(data.failed > 0);
+    pill.classList.add(clean ? "is-done" : "is-warning");
+    text.textContent = clean
+      ? `Sent ${processed} / ${total} — View reports`
+      : `Send finished (${processed} / ${total}) — View reports`;
+    pill.title = "Open Reports to view results";
+    pill.classList.remove("hidden");
+    return;
+  }
+
+  hideLiveSendPill();
+}
+
+function handleLiveSendPillClick() {
+  if (!liveSendState) return;
+  if (!liveSendState.finished && liveSendState.runId === quickSendJobId) {
+    navigateTo("quick-send");
+    showStep(3);
+    return;
+  }
+  if (liveSendState.finished) hideLiveSendPill();
+  navigateTo("reports");
+}
+
 async function sendEmails() {
   if (!$("confirmReview").checked || reviewBlocked || !validated || attachmentsDirty) return;
   $("confirmReviewSend").disabled = true;
@@ -1321,6 +1404,7 @@ async function sendEmails() {
   $("startNewSendBtn").classList.add("hidden");
   $("progressBar").style.width = "0%";
   $("progressArea").classList.remove("hidden");
+  updateLiveSendPill(data.job_id, {status: "queued", processed: 0, total: rowCount, finished: false});
   loadSendHistory();
   pollStatus(data.job_id);
 }
@@ -1338,6 +1422,7 @@ async function pollStatus(jobId) {
   $("progressBar").style.width = pct + "%";
   $("progressText").textContent = `${data.processed} / ${data.total} processed — ${data.sent} accepted by mail server, ${data.bounced || 0} bounced, ${data.failed} sending failed, ${data.pending} waiting — ${humanRunStatus(data.status)}`;
   renderRecipientStatuses(data.recipients || []);
+  updateLiveSendPill(jobId, data);
   $("pauseBtn").classList.toggle("hidden", data.finished || data.status === "paused" || data.status === "pausing");
   $("resumeBtn").classList.toggle("hidden", data.pending === 0 || !["paused", "pausing", "cancelled", "failed"].includes(data.status));
   $("retryBtn").classList.toggle("hidden", data.failed === 0 || data.pending > 0 || !["completed_with_errors", "paused", "cancelled", "failed"].includes(data.status));
@@ -1661,7 +1746,10 @@ async function loadSendHistory() {
       item.append(actions);
       area.appendChild(item);
       updateHistoryRunCard(r.id, r);
-      if (isHistoryRunActive(r.status)) pollHistoryRun(r.id);
+      if (isHistoryRunActive(r.status)) {
+        updateLiveSendPill(r.id, r);
+        pollHistoryRun(r.id);
+      }
     });
   } catch (err) { area.innerHTML = `<p class='error'>${escapeHtml(err.message)}</p>`; }
 }
@@ -1760,6 +1848,7 @@ async function pollHistoryRun(runId) {
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || "Could not load send progress.");
     updateHistoryRunCard(runId, data);
+    updateLiveSendPill(runId, data);
     if (data.finished || data.status === "paused") {
       historyStopRequests.delete(runId);
       shouldReload = true;

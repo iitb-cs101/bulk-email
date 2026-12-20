@@ -179,6 +179,15 @@ body { background:var(--canvas); color:var(--ink); font-family:Inter,ui-sans-ser
 .breadcrumb strong { color:#35445a; font-weight:650; }
 .crumb-sep { color:#c0c8d2; }
 .topbar-right { display:flex; align-items:center; gap:16px; }
+.live-send-pill { display:inline-flex; align-items:center; gap:8px; padding:6px 12px; border-radius:999px; border:1px solid #bfd6f2; background:#eaf3fc; color:#1f4e82; font-size:12px; font-weight:600; line-height:1.2; cursor:pointer; white-space:nowrap; transition:background .15s ease, border-color .15s ease; }
+.live-send-pill:hover { background:#dcebfb; border-color:#9fc1ea; }
+.live-send-pill.is-done { border-color:#c6e4d2; background:#eaf6ef; color:#1f5e39; }
+.live-send-pill.is-done:hover { background:#dcf0e4; }
+.live-send-pill.is-warning { border-color:#efd8a4; background:#fff6e2; color:#7f5200; }
+.live-send-pill.is-warning:hover { background:#ffefc9; }
+.live-send-dot { width:8px; height:8px; border-radius:50%; background:currentColor; flex:0 0 8px; }
+.live-send-pill.is-active .live-send-dot { animation:liveSendPulse 1.3s ease-in-out infinite; }
+@keyframes liveSendPulse { 0%, 100% { opacity:1; transform:scale(1); } 50% { opacity:.35; transform:scale(.82); } }
 .local-indicator { color:#66758a; font-size:11px; display:flex; align-items:center; gap:7px; }
 .local-indicator i { width:7px; height:7px; background:#58a879; border-radius:50%; }
 .avatar { width:30px; height:30px; display:grid; place-items:center; border-radius:50%; background:#e7edf5; color:#355579; font-size:12px; font-weight:700; }
