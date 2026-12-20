@@ -64,7 +64,9 @@ document.addEventListener("DOMContentLoaded", () => {
     if (event.target === $("templateEditor")) templateQuill.focus();
   });
 
-  $("uploadBtn").onclick = () => uploadCsv();
+  $("csvFile").addEventListener("change", () => {
+    if ($("csvFile").files.length) uploadCsv();
+  });
   $("additionalCsvFile").addEventListener("change", previewAdditionalCsvHeaders);
   $("mergeAdditionalBtn").onclick = mergeAdditionalData;
   $("processAttachmentsBtn").onclick = processAttachments;
@@ -151,11 +153,11 @@ document.addEventListener("DOMContentLoaded", () => {
     button.addEventListener("click", () => navigateTo(button.dataset.go));
   });
   document.querySelectorAll("[data-step-target]").forEach((button, index) => {
-    button.addEventListener("click", () => showStep(index));
+    button.addEventListener("click", () => goToStep(index));
   });
   $("stepBack").onclick = () => showStep(Math.max(0, activeStep - 1));
   $("stepNext").onclick = () => {
-    if (activeStep < 3) showStep(activeStep + 1);
+    if (activeStep < 3) goToStep(activeStep + 1);
   };
   $("mobileMenu").onclick = () => document.body.classList.toggle("sidebar-open");
   window.addEventListener("hashchange", () => {
@@ -222,6 +224,7 @@ function resetQuickSend() {
   $("csvFile").value = "";
   renderFileSelection("csvFile", "recipientCsvSelection");
   showStatus("csvInfo", "", "");
+  $("csvEmailWarnings").innerHTML = "";
   $("csvPreview").innerHTML = "";
   resetAdditionalRecipientData(false);
   $("additionalBaseKey").innerHTML = '<option value="">Upload recipients first</option>';
@@ -305,11 +308,35 @@ function updateProfileOptions(select, selectedId) {
   if (emailProfiles.some(profile => profile.id === selectedId)) select.value = selectedId;
 }
 
+function splitFromAddress(value) {
+  const raw = (value || "").trim();
+  const match = raw.match(/^(.*?)\s*<([^<>]+)>$/);
+  if (match) {
+    let displayName = match[1].trim();
+    if (displayName.length >= 2 && displayName.startsWith('"') && displayName.endsWith('"')) {
+      displayName = displayName.slice(1, -1).replace(/\\(["\\])/g, "$1");
+    }
+    return {displayName, email: match[2].trim()};
+  }
+  return {displayName: "", email: raw};
+}
+
+function formatFromAddress(displayName, email) {
+  const cleanEmail = (email || "").trim();
+  const cleanName = (displayName || "").trim();
+  if (!cleanEmail) return "";
+  if (!cleanName) return cleanEmail;
+  const needsQuotes = /[",;<>()@:\\[\]]/.test(cleanName);
+  const safeName = needsQuotes ? `"${cleanName.replace(/([\\"])/g, "\\$1")}"` : cleanName;
+  return `${safeName} <${cleanEmail}>`;
+}
+
 function profileUsesCustomCredentials(profile) {
   const smtpUser = (profile.smtp_username || "").trim();
-  const fromAddr = (profile.from_address || "").trim();
+  const parsedFrom = splitFromAddress(profile.from_address);
+  const fromEmail = parsedFrom.email;
   const imapUser = (profile.imap_username || "").trim();
-  const emailsDiffer = smtpUser !== fromAddr || smtpUser !== imapUser;
+  const emailsDiffer = smtpUser !== fromEmail || smtpUser !== imapUser;
   const passwordsDiffer = Boolean(profile.smtp_password_set) !== Boolean(profile.imap_password_set);
   return emailsDiffer || passwordsDiffer;
 }
@@ -318,11 +345,12 @@ function setCustomCredentialsMode(useCustom, {sync = false} = {}) {
   $("useCustomCredentials").checked = Boolean(useCustom);
   if (sync) {
     if (useCustom) {
+      const displayName = $("accountDisplayName").value;
       const email = $("accountEmail").value;
       const password = $("accountPassword").value;
       const clearPassword = $("clearAccountPassword").checked;
       $("smtpUsername").value = email;
-      $("fromAddress").value = email;
+      $("fromAddress").value = formatFromAddress(displayName, email);
       $("imapUsername").value = email;
       if (password) {
         $("smtpPassword").value = password;
@@ -331,7 +359,9 @@ function setCustomCredentialsMode(useCustom, {sync = false} = {}) {
       $("clearSmtpPassword").checked = clearPassword;
       $("clearImapPassword").checked = clearPassword;
     } else {
-      $("accountEmail").value = $("smtpUsername").value || $("fromAddress").value || $("imapUsername").value;
+      const parsedFrom = splitFromAddress($("fromAddress").value);
+      $("accountDisplayName").value = parsedFrom.displayName;
+      $("accountEmail").value = $("smtpUsername").value || parsedFrom.email || $("imapUsername").value;
       $("accountPassword").value = $("smtpPassword").value || $("imapPassword").value;
       $("clearAccountPassword").checked = $("clearSmtpPassword").checked && $("clearImapPassword").checked;
     }
@@ -370,7 +400,9 @@ function renderEmailProfile(profileId) {
   };
   Object.entries(fields).forEach(([id, key]) => { $(id).value = profile[key]; });
   $("smtpUseTls").checked = Boolean(profile.smtp_use_tls);
-  $("accountEmail").value = profile.smtp_username || profile.from_address || profile.imap_username || "";
+  const parsedFrom = splitFromAddress(profile.from_address);
+  $("accountDisplayName").value = parsedFrom.displayName;
+  $("accountEmail").value = profile.smtp_username || parsedFrom.email || profile.imap_username || "";
   $("accountPassword").value = "";
   $("clearAccountPassword").checked = false;
   $("smtpPassword").value = "";
@@ -417,6 +449,7 @@ function startNewEmailProfile() {
 
   $("emailProfileName").value = "";
   $("emailProfileName").placeholder = "e.g. CS101 Course Staff";
+  $("accountDisplayName").value = "";
   $("accountEmail").value = "";
   $("accountPassword").value = "";
   $("accountPassword").placeholder = "Enter account password";
@@ -531,7 +564,9 @@ async function loadAppSettings() {
 
 function buildProfileFormPayload() {
   const useCustom = $("useCustomCredentials").checked;
+  const simpleDisplayName = $("accountDisplayName").value;
   const simpleEmail = $("accountEmail").value;
+  const simpleFrom = formatFromAddress(simpleDisplayName, simpleEmail);
   const simplePassword = $("accountPassword").value;
   const clearSimplePassword = $("clearAccountPassword").checked;
   return {
@@ -541,7 +576,7 @@ function buildProfileFormPayload() {
     smtp_username: useCustom ? $("smtpUsername").value : simpleEmail,
     smtp_password: useCustom ? $("smtpPassword").value : simplePassword,
     clear_smtp_password: useCustom ? $("clearSmtpPassword").checked : clearSimplePassword,
-    from_address: useCustom ? $("fromAddress").value : simpleEmail,
+    from_address: useCustom ? $("fromAddress").value : simpleFrom,
     imap_host: $("imapHost").value,
     imap_port: $("imapPort").value, imap_security: $("imapSecurity").value,
     imap_username: useCustom ? $("imapUsername").value : simpleEmail,
@@ -746,7 +781,10 @@ function setupFilePicker(inputId, zoneId, selectionId) {
   const input = $(inputId);
   const zone = $(zoneId);
   const browseButton = zone.querySelector(`[data-file-trigger="${inputId}"]`);
-  browseButton.addEventListener("click", () => input.click());
+  browseButton.addEventListener("click", () => {
+    if (inputId === "csvFile") input.value = "";
+    input.click();
+  });
   input.addEventListener("change", () => renderFileSelection(inputId, selectionId));
   ["dragenter", "dragover"].forEach(type => zone.addEventListener(type, event => {
     event.preventDefault();
@@ -823,6 +861,7 @@ async function uploadCsv({fromContactGroup = false} = {}) {
     resetAdditionalRecipientData(fromContactGroup);
     populateAdditionalBaseKeys();
     showStatus("csvInfo", `✓ ${data.filename} loaded — ${rowCount} data row(s), ${headers.length} column(s).`, "success");
+    renderCsvEmailWarnings(data.email_check);
     renderCsvPreview(data.preview);
     renderVariables();
     populateTestRows();
@@ -834,9 +873,10 @@ async function uploadCsv({fromContactGroup = false} = {}) {
     updateSummary();
   } catch (err) {
     showStatus("csvInfo", `Upload failed: ${err.message}`, "error");
+    $("csvEmailWarnings").innerHTML = "";
   } finally {
     button.disabled = false;
-    button.textContent = "Upload recipients";
+    button.textContent = "Upload CSV";
   }
 }
 
@@ -918,6 +958,7 @@ async function mergeAdditionalData() {
     const data = await res.json(); if (!res.ok) throw new Error(data.error || "Could not merge additional data.");
     const previousAttachmentKey = $("identifierColumn").value;
     headers = data.headers; rowCount = data.row_count;
+    renderCsvEmailWarnings(data.email_check);
     renderCsvPreview(data.preview); renderVariables(); populateTestRows(); populateIdentifierColumns(); populateAdditionalBaseKeys();
     if (headers.includes(previousAttachmentKey)) $("identifierColumn").value = previousAttachmentKey;
     const r = data.report;
@@ -929,6 +970,36 @@ async function mergeAdditionalData() {
     invalidateValidation(); updateSummary();
   } catch (err) { showStatus("additionalDataStatus", err.message, "error"); }
   finally { button.disabled = false; }
+}
+
+function renderCsvEmailWarnings(emailCheck) {
+  const area = $("csvEmailWarnings");
+  area.innerHTML = "";
+  if (!emailCheck) return;
+  const blankRows = emailCheck.blank_rows || [];
+  const invalid = emailCheck.invalid || [];
+  const duplicates = emailCheck.duplicates || [];
+  const blocks = [];
+
+  if (blankRows.length) {
+    const shown = blankRows.slice(0, 6).map(r => `row ${r}`).join(", ");
+    const extra = blankRows.length > 6 ? ` (+${blankRows.length - 6} more)` : "";
+    blocks.push(`<div class="error"><strong>Blank email address (${blankRows.length}):</strong> Missing in ${shown}${extra}. Fix these rows before sending.</div>`);
+  }
+  if (invalid.length) {
+    const shown = invalid.slice(0, 5).map(item => `row ${item.row}: <code>${escapeHtml(item.email)}</code>`).join(", ");
+    const extra = invalid.length > 5 ? ` (+${invalid.length - 5} more)` : "";
+    blocks.push(`<div class="error"><strong>Invalid email format (${invalid.length}):</strong> Check ${shown}${extra}.</div>`);
+  }
+  if (duplicates.length) {
+    const shown = duplicates.slice(0, 5).map(item => `<code>${escapeHtml(item.email)}</code> (rows ${item.rows.join(", ")})`).join("; ");
+    const extra = duplicates.length > 5 ? ` (+${duplicates.length - 5} more)` : "";
+    blocks.push(`<div class="warning"><strong>Duplicate email addresses (${duplicates.length}):</strong> ${shown}${extra}. Each matching row will receive an email unless removed.</div>`);
+  }
+
+  if (blocks.length) {
+    area.innerHTML = `<div class="csv-email-warnings">${blocks.join("")}</div>`;
+  }
 }
 
 function renderCsvPreview(rows) {
@@ -1029,15 +1100,37 @@ function renderAttachmentReport(data) {
   $("attachmentReport").innerHTML = html;
 }
 
+async function goToStep(targetIndex) {
+  const next = Math.max(0, Math.min(3, Number(targetIndex) || 0));
+  if (next === 3 && !quickSendJobId && !validated && (token || activeStep === 2)) {
+    const ok = await validate();
+    if (!ok) {
+      showStep(2);
+      $("validation").scrollIntoView({behavior: "smooth", block: "nearest"});
+      return;
+    }
+  }
+  showStep(next);
+}
+
 async function validate() {
-  if (!token) return showValidation("Upload a CSV first.", "error");
-  if (attachmentsDirty) return showValidation("You changed attachment files or the identifier column. Process attachments before validating.", "error");
+  if (!token) {
+    showValidation("Upload a CSV first.", "error");
+    return false;
+  }
+  if (attachmentsDirty) {
+    showValidation("You changed attachment files or the identifier column. Process attachments before validating.", "error");
+    return false;
+  }
   const res = await fetch("/api/validate", {
     method: "POST", headers: {"Content-Type": "application/json"},
     body: JSON.stringify({token, body: bodyHtml(), subject: $("subject").value})
   });
   const data = await res.json();
-  if (!res.ok) return showValidation(data.error || "Validation failed.", "error");
+  if (!res.ok) {
+    showValidation(data.error || "Validation failed.", "error");
+    return false;
+  }
   const messages = [];
   if (!data.subject_present) messages.push("Subject is blank.");
   if (data.missing_variables.length) messages.push("Unknown variables: " + data.missing_variables.join(", "));
@@ -1055,6 +1148,7 @@ async function validate() {
   }
   updateSummary();
   if (activeStep === 3 && !quickSendJobId) loadInlineRecipientReview();
+  return validated;
 }
 
 async function preview() {
@@ -1457,6 +1551,7 @@ async function openCampaign(id) {
   renderFileSelection("commonFiles", "commonFilesSelection");
   renderFileSelection("archiveFiles", "archiveFilesSelection");
   showStatus("csvInfo", `✓ Saved campaign loaded — ${rowCount} recipient(s), ${headers.length} column(s).`, "success");
+  renderCsvEmailWarnings(data.email_check);
   renderCsvPreview(data.preview); renderVariables(); populateTestRows(); populateIdentifierColumns(); populateAdditionalBaseKeys();
   if (data.attachment_identifier) $("identifierColumn").value = data.attachment_identifier;
   attachmentsDirty = false; validated = false;
@@ -1977,7 +2072,7 @@ async function loadGroupIntoQuickSend(id,name) {
   const res = await fetch(`/api/contact-groups/${encodeURIComponent(id)}/csv`); if (!res.ok) return alert("Could not load this contact group.");
   const blob = await res.blob(); const file = new File([blob],`${name.replace(/[^A-Za-z0-9_-]/g,"_")}.csv`,{type:"text/csv"});
   const dt = new DataTransfer(); dt.items.add(file); $("csvFile").files = dt.files;
-  $("csvFile").dispatchEvent(new Event("change", {bubbles: true}));
+  renderFileSelection("csvFile", "recipientCsvSelection");
   await uploadCsv({fromContactGroup:true}); navigateTo("quick-send"); showStep(0);
 }
 

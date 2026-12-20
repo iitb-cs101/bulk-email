@@ -40,13 +40,13 @@
   <input accept=".csv" class="file-input-hidden" id="csvFile" tabindex="-1" type="file"/>
   <div class="file-dropzone-main">
     <span aria-hidden="true" class="file-dropzone-icon">↑</span>
-    <div class="file-dropzone-copy"><strong>Drop your recipient CSV here</strong><span>CSV file with an Email column</span></div>
-    <button class="button-secondary" data-file-trigger="csvFile" type="button">Browse files</button>
+    <div class="file-dropzone-copy"><strong>Drop your recipient CSV here</strong><span>CSV file with an Email column — previews the first 3 rows automatically</span></div>
+    <button class="button-primary" data-file-trigger="csvFile" id="uploadBtn" type="button">Upload CSV</button>
   </div>
 </div>
 <div aria-live="polite" class="file-selection hidden" id="recipientCsvSelection"></div>
-<div class="upload-actions"><button class="button-primary" id="uploadBtn" type="button">Upload recipients</button><span>We’ll preview the data before you continue.</span></div>
 <div class="status" id="csvInfo" aria-live="polite"></div>
+<div id="csvEmailWarnings" aria-live="polite"></div>
 <div id="csvPreview"></div>
 <div class="additional-data-panel hidden" id="additionalRecipientDataPanel">
   <div class="section-heading"><div><span class="section-kicker">OPTIONAL</span><h2>Additional recipient data</h2><p>Use another CSV to add information that changes for this email, such as lab venue, machine number, marks, exam centre or interview slot. This does not change your saved contacts.</p></div><span class="section-icon">＋</span></div>
@@ -254,7 +254,12 @@
       </div>
       <div class="account-credentials-box">
         <div id="accountSimpleCredentials">
-          <div class="form-grid">
+          <div class="account-fields-grid">
+            <div>
+              <label for="accountDisplayName">Sender display name <span class="optional">(optional)</span></label>
+              <input class="text-input" id="accountDisplayName" type="text" autocomplete="off" placeholder="e.g. CS101 Course Staff">
+              <p class="muted">Shown as the sender name in recipients' inboxes.</p>
+            </div>
             <div>
               <label for="accountEmail">Email address</label>
               <input class="text-input" id="accountEmail" type="text" autocomplete="off" placeholder="example@cse.iitb.ac.in">

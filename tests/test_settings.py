@@ -228,6 +228,22 @@ class ApplicationSettingsTests(unittest.TestCase):
         send_mock.assert_called_once()
         self.assertEqual(send_mock.call_args.kwargs["to_address"], "user@example.test")
 
+    def test_settings_self_test_email_accepts_sender_display_name(self):
+        with patch("app.EmailSender.send") as send_mock:
+            res = self.client.post("/api/settings/test-email", json={
+                "name": "Default",
+                "smtp_host": "smtp.example.test", "smtp_port": 25, "smtp_use_tls": True,
+                "smtp_username": "user@example.test", "smtp_password": "secret",
+                "from_address": "CS101 Course Staff <user@example.test>",
+                "imap_host": "imap.example.test", "imap_port": 993, "imap_security": "SSL_TLS",
+                "imap_username": "user@example.test", "imap_password": "secret",
+                "imap_mailbox": "INBOX", "imap_poll_seconds": 60,
+            })
+
+        self.assertEqual(res.status_code, 200)
+        self.assertIn("Test email sent to user@example.test", res.json["message"])
+        self.assertEqual(send_mock.call_args.kwargs["to_address"], "user@example.test")
+
 
 class BounceMonitorLifecycleTests(unittest.TestCase):
     def test_start_clears_stop_signal_when_thread_is_still_alive(self):

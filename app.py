@@ -510,6 +510,7 @@ def load_campaign(campaign_id):
     matched = sum(1 for items in saved["job"]["personalised_mapping"].values() if items)
     return jsonify(token=token, campaign=campaign_public, headers=saved["job"]["headers"],
                    row_count=len(saved["job"]["rows"]), preview=saved["job"]["rows"][:3],
+                   email_check=analyze_recipient_emails(saved["job"]["rows"]),
                    common_attachments=[x["filename"] for x in saved["job"]["common_attachments"]],
                    personalised_file_count=len(saved["job"]["personalised_files"]),
                    matched_recipients=matched,
@@ -682,6 +683,7 @@ def upload():
         headers=headers,
         row_count=len(rows),
         preview=rows[:3],
+        email_check=analyze_recipient_emails(rows),
     )
 
 
@@ -709,7 +711,8 @@ def add_campaign_data():
         job.setdefault("additional_data_reports", []).append(report)
         job["reviewed"] = False
         return jsonify(message="Additional recipient data merged successfully.", headers=merged_headers,
-                       row_count=len(merged), preview=merged[:5], report=report,
+                       row_count=len(merged), preview=merged[:3], report=report,
+                       email_check=analyze_recipient_emails(merged),
                        reports=job["additional_data_reports"])
     except Exception as exc:
         return jsonify(error=f"Could not merge additional data: {exc}"), 400
@@ -1325,6 +1328,33 @@ def _extract_valid_email(value):
     if not local or "." not in domain or domain.startswith(".") or domain.endswith("."):
         return ""
     return addr
+
+
+def analyze_recipient_emails(rows):
+    """Detect blank, malformed, and duplicate Email values with 1-based spreadsheet row numbers."""
+    blank_rows = []
+    invalid = []
+    seen = {}
+    for index, row in enumerate(rows or []):
+        row_number = index + 2
+        raw_email = (row.get("Email") or "").strip()
+        if not raw_email:
+            blank_rows.append(row_number)
+            continue
+        valid_email = _extract_valid_email(raw_email)
+        if not valid_email:
+            invalid.append({"row": row_number, "email": raw_email})
+            continue
+        key = valid_email.casefold()
+        if key not in seen:
+            seen[key] = {"email": valid_email, "rows": []}
+        seen[key]["rows"].append(row_number)
+    duplicates = [entry for entry in seen.values() if len(entry["rows"]) > 1]
+    return {
+        "blank_rows": blank_rows,
+        "invalid": invalid,
+        "duplicates": duplicates,
+    }
 
 
 def _resolve_candidate_profile(data):
