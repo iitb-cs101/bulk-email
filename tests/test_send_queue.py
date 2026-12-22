@@ -140,6 +140,76 @@ class DurableSendQueueTests(unittest.TestCase):
         self.assertIsNotNone(self.store.get_run(self.run_id))
         self.assertTrue(run_dir.exists())
 
+    def test_status_reports_dynamic_eta_while_sending_and_total_time_when_finished(self):
+        self.store.set_recipient(self.run_id, 0, "sent")
+        self.store.set_run_status(self.run_id, "sending", finished=False)
+        fake_controls = {
+            self.run_id: {
+                "run_started_mono": 100.0,
+                "run_finished_mono": None,
+                "paused_mono": None,
+                "session_processed": 1,
+                "recent_send_durations": [2.0],
+                "in_flight_started_mono": None,
+                "delay": 0.5,
+                "batch_size": 2,
+                "batch_pause": 1.0,
+            }
+        }
+        with patch.object(app_module, "store", self.store), \
+                patch.object(app_module, "run_controls", fake_controls), \
+                patch("app.time.monotonic", return_value=105.0):
+            res = app_module.app.test_client().get(f"/api/status/{self.run_id}")
+
+        self.assertEqual(res.status_code, 200)
+        # 2 pending * 2.0s send + 1 delay * 0.5s + 1 batch boundary * 1.0s = 5.5s
+        self.assertEqual(res.json["elapsed_seconds"], 5.0)
+        self.assertEqual(res.json["eta_seconds"], 5.5)
+        self.assertEqual(res.json["send_stats"]["total_emails"], 3)
+        self.assertEqual(res.json["send_stats"]["batch_count"], 2)
+        self.assertEqual(res.json["send_stats"]["batch_size"], 2)
+        self.assertEqual(res.json["send_stats"]["send_delay_seconds"], 0.5)
+        self.assertEqual(res.json["send_stats"]["batch_pause_seconds"], 1.0)
+
+        self.store.set_run_status(self.run_id, "completed", finished=True)
+        fake_controls[self.run_id]["run_finished_mono"] = 112.4
+        with patch.object(app_module, "store", self.store), \
+                patch.object(app_module, "run_controls", fake_controls):
+            done_res = app_module.app.test_client().get(f"/api/status/{self.run_id}")
+
+        self.assertEqual(done_res.status_code, 200)
+        self.assertEqual(done_res.json["elapsed_seconds"], 12.4)
+        self.assertEqual(done_res.json["eta_seconds"], 0.0)
+
+    def test_eta_includes_active_batch_pause_wait_countdown(self):
+        # 2 of 3 emails sent (batch_size=2, delay=10s, batch_pause=30s, avg_send=7s)
+        self.store.set_recipient(self.run_id, 0, "sent")
+        self.store.set_recipient(self.run_id, 1, "sent")
+        self.store.set_run_status(self.run_id, "sending", finished=False)
+        fake_controls = {
+            self.run_id: {
+                "run_started_mono": 100.0,
+                "run_finished_mono": None,
+                "paused_mono": None,
+                "session_processed": 2,
+                "recent_send_durations": [7.0, 7.0],
+                "in_flight_started_mono": None,
+                "wait_until_mono": 177.0,
+                "delay": 10.0,
+                "batch_size": 2,
+                "batch_pause": 30.0,
+            }
+        }
+        with patch.object(app_module, "store", self.store), \
+                patch.object(app_module, "run_controls", fake_controls), \
+                patch("app.time.monotonic", return_value=152.0):
+            res = app_module.app.test_client().get(f"/api/status/{self.run_id}")
+
+        self.assertEqual(res.status_code, 200)
+        # 25s remaining in current batch pause + 7s for final email = 32s
+        self.assertEqual(res.json["elapsed_seconds"], 52.0)
+        self.assertEqual(res.json["eta_seconds"], 32.0)
+
 
 if __name__ == "__main__":
     unittest.main()

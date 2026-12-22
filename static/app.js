@@ -263,6 +263,10 @@ function resetQuickSend() {
   $("progressArea").classList.add("hidden");
   $("progressBar").style.width = "0%";
   showStatus("progressText", "", "");
+  $("progressTiming").textContent = "";
+  $("progressTiming").className = "progress-timing hidden";
+  $("progressStats").innerHTML = "";
+  $("progressStats").classList.add("hidden");
   $("recipientStatusDetails").innerHTML = "";
   $("retrySelectedBtn").classList.add("hidden");
   $("pauseBtn").classList.remove("hidden");
@@ -1291,7 +1295,8 @@ async function loadInlineRecipientReview() {
   const profileLine = sendingProfile
     ? `<p><strong>Sending profile:</strong> ${escapeHtml(sendingProfile.name)} (${escapeHtml(sendingProfile.from_address || sendingProfile.smtp_username)})</p>`
     : "";
-  $("reviewSummary").innerHTML = `${profileLine}<p><strong>${data.recipient_count}</strong> recipients · <strong>${data.common_attachments.length}</strong> common attachment(s) · <strong>${data.personalised_file_count}</strong> personalised file(s)</p><p class="help-text">Common files: ${common}</p>`;
+  const planHtml = data.send_stats ? renderSendStatsHtml(data.send_stats, {showEstimate: true}) : "";
+  $("reviewSummary").innerHTML = `${profileLine}<p><strong>${data.recipient_count}</strong> recipients · <strong>${data.common_attachments.length}</strong> common attachment(s) · <strong>${data.personalised_file_count}</strong> personalised file(s)</p><p class="help-text">Common files: ${common}</p>${planHtml}`;
 
   const tbody = $("reviewRows");
   tbody.innerHTML = "";
@@ -1305,6 +1310,94 @@ async function loadInlineRecipientReview() {
   $("confirmReview").checked = false;
   updateConfirmSendButton();
   $("inlineReviewArea").classList.remove("hidden");
+}
+
+function formatDuration(seconds, {approximate = false} = {}) {
+  if (seconds == null || !Number.isFinite(Number(seconds))) return "";
+  const value = Math.max(0, Number(seconds));
+  if (value < 1) return approximate ? "~1s" : "< 1s";
+  const rounded = Math.round(value);
+  const hours = Math.floor(rounded / 3600);
+  const minutes = Math.floor((rounded % 3600) / 60);
+  const secs = rounded % 60;
+  let label;
+  if (hours > 0) {
+    label = `${hours}h ${minutes}m ${secs}s`;
+  } else if (minutes > 0) {
+    label = secs > 0 ? `${minutes}m ${secs}s` : `${minutes}m`;
+  } else {
+    label = `${secs}s`;
+  }
+  return approximate ? `~${label}` : label;
+}
+
+function formatSecondsCompact(seconds) {
+  const num = Number(seconds);
+  if (!Number.isFinite(num)) return "0s";
+  return `${Number(num.toFixed(2))}s`;
+}
+
+function renderSendStatsHtml(stats, {showEstimate = false} = {}) {
+  if (!stats) return "";
+  const cards = [
+    ["Total emails", Number(stats.total_emails || 0).toLocaleString()],
+    ["Batches", `${stats.batch_count || 0} (${stats.batch_size || 0}/batch)`],
+    ["Delay per email", formatSecondsCompact(stats.send_delay_seconds)],
+    ["Delay per batch", formatSecondsCompact(stats.batch_pause_seconds)],
+  ];
+  if (showEstimate && stats.estimated_total_seconds != null) {
+    cards.push(["Est. total time", formatDuration(stats.estimated_total_seconds, {approximate: true})]);
+  }
+  return `<div class="send-stats-grid">${cards.map(([label, val]) => `<div class="send-stat-card"><span>${escapeHtml(label)}</span><strong>${escapeHtml(val)}</strong></div>`).join("")}</div>`;
+}
+
+function renderProgressStats(stats) {
+  const el = $("progressStats");
+  if (!el) return;
+  if (!stats) {
+    el.innerHTML = "";
+    el.classList.add("hidden");
+    return;
+  }
+  const cards = [
+    ["Total emails", Number(stats.total_emails || 0).toLocaleString()],
+    ["Batches", `${stats.batch_count || 0} (${stats.batch_size || 0}/batch)`],
+    ["Delay per email", formatSecondsCompact(stats.send_delay_seconds)],
+    ["Delay per batch", formatSecondsCompact(stats.batch_pause_seconds)],
+  ];
+  el.innerHTML = cards.map(([label, val]) => `<div class="send-stat-card"><span>${escapeHtml(label)}</span><strong>${escapeHtml(val)}</strong></div>`).join("");
+  el.classList.remove("hidden");
+}
+
+function renderProgressTiming(data) {
+  const el = $("progressTiming");
+  if (!el) return;
+  const elapsed = data.elapsed_seconds;
+  const eta = data.eta_seconds;
+  el.classList.remove("is-done");
+  if (data.finished) {
+    if (elapsed == null) {
+      el.classList.add("hidden");
+      return;
+    }
+    el.textContent = `Total time taken: ${formatDuration(elapsed)}`;
+    el.classList.add("is-done");
+    el.classList.remove("hidden");
+    return;
+  }
+  const parts = [];
+  if (elapsed != null) parts.push(`Elapsed: ${formatDuration(elapsed)}`);
+  if (data.status === "paused") {
+    parts.push("Paused");
+  } else if (eta != null) {
+    parts.push(`Est. time remaining: ${formatDuration(eta, {approximate: true})}`);
+  }
+  if (!parts.length) {
+    el.classList.add("hidden");
+    return;
+  }
+  el.textContent = parts.join(" · ");
+  el.classList.remove("hidden");
 }
 
 function hideLiveSendPill() {
@@ -1330,12 +1423,13 @@ function updateLiveSendPill(runId, data) {
 
   if (active) {
     pill.classList.add("is-active");
+    const etaLabel = data.eta_seconds != null ? ` · ${formatDuration(data.eta_seconds, {approximate: true})} left` : "";
     if (status === "pausing") {
       text.textContent = `Pausing ${processed} / ${total}…`;
     } else if (status === "queued" && processed === 0) {
-      text.textContent = total ? `Starting send (0 / ${total})…` : "Starting send…";
+      text.textContent = total ? `Starting send (0 / ${total})${etaLabel}` : "Starting send…";
     } else {
-      text.textContent = `Sending ${processed} / ${total}…`;
+      text.textContent = `Sending ${processed} / ${total}${etaLabel}`;
     }
     pill.title = "View live sending progress";
     pill.classList.remove("hidden");
@@ -1359,10 +1453,11 @@ function updateLiveSendPill(runId, data) {
       return;
     }
     const clean = status === "completed" && !(data.failed > 0);
+    const totalTime = data.elapsed_seconds != null ? ` in ${formatDuration(data.elapsed_seconds)}` : "";
     pill.classList.add(clean ? "is-done" : "is-warning");
     text.textContent = clean
-      ? `Sent ${processed} / ${total} — View reports`
-      : `Send finished (${processed} / ${total}) — View reports`;
+      ? `Sent ${processed} / ${total}${totalTime} — View reports`
+      : `Send finished (${processed} / ${total}${totalTime}) — View reports`;
     pill.title = "Open Reports to view results";
     pill.classList.remove("hidden");
     return;
@@ -1403,6 +1498,8 @@ async function sendEmails() {
   $("logLink").classList.add("hidden");
   $("startNewSendBtn").classList.add("hidden");
   $("progressBar").style.width = "0%";
+  $("progressTiming").textContent = "Estimating time remaining…";
+  $("progressTiming").className = "progress-timing";
   $("progressArea").classList.remove("hidden");
   updateLiveSendPill(data.job_id, {status: "queued", processed: 0, total: rowCount, finished: false});
   loadSendHistory();
@@ -1421,6 +1518,8 @@ async function pollStatus(jobId) {
   const pct = data.total ? Math.round((data.processed / data.total) * 100) : 0;
   $("progressBar").style.width = pct + "%";
   $("progressText").textContent = `${data.processed} / ${data.total} processed — ${data.sent} accepted by mail server, ${data.bounced || 0} bounced, ${data.failed} sending failed, ${data.pending} waiting — ${humanRunStatus(data.status)}`;
+  renderProgressTiming(data);
+  renderProgressStats(data.send_stats);
   renderRecipientStatuses(data.recipients || []);
   updateLiveSendPill(jobId, data);
   $("pauseBtn").classList.toggle("hidden", data.finished || data.status === "paused" || data.status === "pausing");
@@ -1764,10 +1863,13 @@ function updateHistoryRunCard(runId, data) {
   const active = isHistoryRunActive(data.status);
   const processed = data.processed ?? ((data.sent || 0) + (data.bounced || 0) + (data.failed || 0));
   const total = data.total || 0;
-  card.meta.textContent = `${new Date(data.started_at || card.startedAt).toLocaleString()} · ${data.sent || 0} accepted by mail server · ${data.bounced || 0} bounced · ${data.failed || 0} sending failed${data.profile_name ? ` · via ${data.profile_name}` : ""}`;
+  const finished = !active && data.status !== "paused" && data.elapsed_seconds != null;
+  const durationSuffix = finished ? ` · Total time: ${formatDuration(data.elapsed_seconds)}` : "";
+  card.meta.textContent = `${new Date(data.started_at || card.startedAt).toLocaleString()} · ${data.sent || 0} accepted by mail server · ${data.bounced || 0} bounced · ${data.failed || 0} sending failed${data.profile_name ? ` · via ${data.profile_name}` : ""}${durationSuffix}`;
   card.state.className = `status-badge status-${statusTone(data.status)}`;
   card.state.textContent = humanRunStatus(data.status);
-  card.progressText.textContent = `${processed} / ${total} processed — ${data.sent || 0} accepted by mail server, ${data.bounced || 0} bounced, ${data.failed || 0} sending failed, ${data.pending || 0} waiting${historyStopRequests.has(runId) ? " — stopping after the current email" : ` — ${humanRunStatus(data.status)}`}`;
+  const etaSuffix = active && data.eta_seconds != null ? ` · Est. remaining: ${formatDuration(data.eta_seconds, {approximate: true})}` : "";
+  card.progressText.textContent = `${processed} / ${total} processed — ${data.sent || 0} accepted by mail server, ${data.bounced || 0} bounced, ${data.failed || 0} sending failed, ${data.pending || 0} waiting${historyStopRequests.has(runId) ? " — stopping after the current email" : ` — ${humanRunStatus(data.status)}`}${etaSuffix}`;
   card.progressBar.value = total ? Math.round((processed / total) * 100) : 0;
   card.progress.classList.toggle("hidden", !active);
   card.stop.classList.toggle("hidden", !active);

@@ -63,7 +63,13 @@ label { font-weight: 600; display: block; margin-top: 10px; }
 .hidden { display: none !important; }
 .progress-track { background: #e0e0e0; border-radius: 8px; height: 18px; overflow: hidden; margin: 15px 0 8px; }
 #progressBar { height: 100%; width: 0; background: #1a73e8; transition: width .3s; }
-#progressText { margin-bottom: 12px; }
+#progressText { margin-bottom: 6px; }
+.progress-timing { display:inline-flex; align-items:center; gap:10px; flex-wrap:wrap; margin:0 0 10px; padding:6px 11px; border-radius:7px; background:#f4f7fb; border:1px solid #dfe8f3; color:#314a66; font-size:12.5px; font-weight:600; }
+.progress-timing.is-done { background:#edf7f1; border-color:#cde5d6; color:#1f5e39; }
+.send-stats-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(130px,1fr)); gap:8px; margin:10px 0 14px; }
+.send-stat-card { padding:8px 10px; border-radius:7px; border:1px solid #e1e7ee; background:#f8fafc; }
+.send-stat-card span { display:block; font-size:11px; color:#64748b; }
+.send-stat-card strong { display:block; margin-top:2px; font-size:13.5px; color:#1f2e42; }
 #logLink { display: inline-flex; margin-left: 12px; }
 .modal {
   position: fixed; inset: 0; background: rgba(0,0,0,.45);

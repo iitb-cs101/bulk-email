@@ -547,6 +547,9 @@ def send_history():
     for run in runs:
         run["has_log"] = bool(run.get("log_path"))
         run["recoverable"] = bool(run.get("payload_path"))
+        elapsed_seconds, eta_seconds = _run_timing_metrics(run["id"], run, int(run.get("pending") or 0))
+        run["elapsed_seconds"] = elapsed_seconds
+        run["eta_seconds"] = eta_seconds
         run.pop("payload_path", None)
         run.pop("log_path", None)
     return jsonify(runs=runs)
@@ -816,6 +819,7 @@ def recipient_review(token):
         unmatched=report.get("unmatched", []),
         ambiguous=report.get("ambiguous", []),
         identifier_column=job.get("attachment_identifier"),
+        send_stats=_send_plan_stats(len(rows)),
     )
 
 
@@ -945,7 +949,96 @@ def test_email():
 
 def _control(run_id):
     with jobs_lock:
-        return run_controls.setdefault(run_id, {"pause": threading.Event(), "stop": threading.Event(), "thread": None})
+        return run_controls.setdefault(run_id, {
+            "pause": threading.Event(),
+            "stop": threading.Event(),
+            "thread": None,
+        })
+
+
+def _send_plan_stats(total, delay=None, batch_size=None, batch_pause=None):
+    settings = store.get_global_settings()
+    email_delay = max(0.0, float(settings["send_delay_seconds"] if delay is None else delay))
+    size = max(1, int(settings["batch_size"] if batch_size is None else batch_size))
+    pause = max(0.0, float(settings["batch_pause_seconds"] if batch_pause is None else batch_pause))
+    total_emails = max(0, int(total or 0))
+    batch_count = math.ceil(total_emails / size) if total_emails > 0 else 0
+    estimated_total = (
+        total_emails * 1.0
+        + max(0, total_emails - 1) * email_delay
+        + max(0, batch_count - 1) * pause
+    ) if total_emails > 0 else 0.0
+    return {
+        "total_emails": total_emails,
+        "send_delay_seconds": email_delay,
+        "batch_size": size,
+        "batch_count": batch_count,
+        "batch_pause_seconds": pause,
+        "estimated_total_seconds": round(estimated_total, 1),
+    }
+
+
+def _iso_duration_seconds(started_at, finished_at=None):
+    if not started_at:
+        return None
+    try:
+        start_dt = datetime.fromisoformat(started_at)
+        end_dt = datetime.fromisoformat(finished_at) if finished_at else datetime.now(start_dt.tzinfo)
+        return max(0.0, (end_dt - start_dt).total_seconds())
+    except ValueError:
+        return None
+
+
+def _run_timing_metrics(run_id, run, pending):
+    state = run["status"]
+    finished = state in ("completed", "completed_with_errors", "cancelled", "failed")
+    active = state in ("queued", "sending", "pausing")
+    now_mono = time.monotonic()
+
+    with jobs_lock:
+        control = run_controls.get(run_id)
+        snapshot = dict(control) if control else {}
+        recent = list(control.get("recent_send_durations") or []) if control else []
+
+    elapsed_seconds = None
+    run_started_mono = snapshot.get("run_started_mono")
+    if run_started_mono is not None:
+        if finished and snapshot.get("run_finished_mono") is not None:
+            elapsed_seconds = max(0.0, snapshot["run_finished_mono"] - run_started_mono)
+        elif state == "paused" and snapshot.get("paused_mono") is not None:
+            elapsed_seconds = max(0.0, snapshot["paused_mono"] - run_started_mono)
+        elif active:
+            elapsed_seconds = max(0.0, now_mono - run_started_mono)
+    if elapsed_seconds is None:
+        if finished:
+            elapsed_seconds = _iso_duration_seconds(run.get("started_at"), run.get("finished_at"))
+        elif active:
+            elapsed_seconds = _iso_duration_seconds(run.get("started_at"))
+
+    eta_seconds = None
+    if finished:
+        eta_seconds = 0.0
+    elif active and pending > 0:
+        settings = store.get_global_settings()
+        delay = float(snapshot.get("delay", settings["send_delay_seconds"]))
+        batch_size = max(1, int(snapshot.get("batch_size", settings["batch_size"])))
+        batch_pause = float(snapshot.get("batch_pause", settings["batch_pause_seconds"]))
+        avg_send = (sum(recent) / len(recent)) if recent else 1.0
+        session_processed = int(snapshot.get("session_processed") or 0)
+        in_flight_start = snapshot.get("in_flight_started_mono")
+        in_flight_elapsed = min(avg_send, max(0.0, now_mono - in_flight_start)) if in_flight_start is not None else 0.0
+        wait_until_mono = snapshot.get("wait_until_mono")
+        current_wait_remaining = max(0.0, wait_until_mono - now_mono) if wait_until_mono is not None else 0.0
+        remaining_send = max(0.0, pending * avg_send - in_flight_elapsed)
+        remaining_delays = max(0, pending - 1) * delay
+        remaining_batches = ((session_processed + pending - 1) // batch_size) - (session_processed // batch_size)
+        remaining_batch_pauses = max(0, remaining_batches) * batch_pause
+        eta_seconds = max(0.0, current_wait_remaining + remaining_send + remaining_delays + remaining_batch_pauses)
+
+    return (
+        round(elapsed_seconds, 1) if elapsed_seconds is not None else None,
+        round(eta_seconds, 1) if eta_seconds is not None else None,
+    )
 
 
 def start_durable_worker(run_id):
@@ -955,6 +1048,16 @@ def start_durable_worker(run_id):
             return False
         control["pause"].clear()
         control["stop"].clear()
+        now_mono = time.monotonic()
+        if control.get("run_started_mono") is None:
+            control["run_started_mono"] = now_mono
+        control["run_finished_mono"] = None
+        control["paused_mono"] = None
+        control["session_started_mono"] = now_mono
+        control["session_processed"] = 0
+        control["recent_send_durations"] = []
+        control["in_flight_started_mono"] = None
+        control["wait_until_mono"] = None
         thread = threading.Thread(target=run_send_job, args=(run_id,), daemon=True)
         control["thread"] = thread
     thread.start()
@@ -974,6 +1077,10 @@ def run_send_job(run_id):
         delay = max(0.0, float(settings["send_delay_seconds"]))
         batch_size = max(1, int(settings["batch_size"]))
         batch_pause = max(0.0, float(settings["batch_pause_seconds"]))
+        with jobs_lock:
+            control["delay"] = delay
+            control["batch_size"] = batch_size
+            control["batch_pause"] = batch_pause
         log_path = LOG_DIR / f"{run_id}.csv"
         write_header = not log_path.exists() or log_path.stat().st_size == 0
         store.set_run_status(run_id, "sending", finished=False)
@@ -982,46 +1089,87 @@ def run_send_job(run_id):
             if write_header:
                 writer.writerow(["timestamp", "row", "email", "attachment_count", "status", "error"])
             processed_this_run = 0
-            for recipient in store.recipient_rows(run_id):
-                if recipient["status"] != "pending":
-                    continue
+            pending_recipients = [r for r in store.recipient_rows(run_id) if r["status"] == "pending"]
+            for pos, recipient in enumerate(pending_recipients):
                 if control["stop"].is_set():
                     store.set_run_status(run_id, "cancelled", str(log_path), finished=True)
+                    with jobs_lock:
+                        control["run_finished_mono"] = time.monotonic()
+                        control["in_flight_started_mono"] = None
+                        control["wait_until_mono"] = None
                     break
                 if control["pause"].is_set():
                     store.set_run_status(run_id, "paused", str(log_path), finished=False)
+                    with jobs_lock:
+                        control["paused_mono"] = time.monotonic()
+                        control["in_flight_started_mono"] = None
+                        control["wait_until_mono"] = None
                     break
                 idx = recipient["row_index"]
                 row = payload["rows"][idx]
                 address = row.get("Email", "").strip()
                 attachments = payload["common"] + payload["personal"].get(idx, [])
+                send_started = time.monotonic()
+                with jobs_lock:
+                    control["in_flight_started_mono"] = send_started
+                    control["wait_until_mono"] = None
                 try:
                     sender.send(to_address=address, subject=replace_variables(payload["subject"], row, escape_values=False),
                                 html_body=replace_variables(payload["body"], row), attachments=attachments)
                     result, error = "sent", ""
                 except Exception as exc:
                     result, error = "failed", str(exc)
+                send_duration = max(0.0, time.monotonic() - send_started)
                 store.set_recipient(run_id, idx, result, error, increment_attempt=True)
                 writer.writerow([datetime.now().isoformat(timespec="seconds"), idx + 1, address,
                                  len(attachments), result, error])
                 f.flush()
                 processed_this_run += 1
-                if delay and control["pause"].wait(delay):
-                    store.set_run_status(run_id, "paused", str(log_path), finished=False)
-                    break
-                if processed_this_run % batch_size == 0 and batch_pause:
-                    if control["pause"].wait(batch_pause):
+                with jobs_lock:
+                    control["in_flight_started_mono"] = None
+                    control["session_processed"] = processed_this_run
+                    recent = control.setdefault("recent_send_durations", [])
+                    recent.append(send_duration)
+                    if len(recent) > 15:
+                        del recent[:-15]
+                has_more = pos < len(pending_recipients) - 1
+                if not has_more:
+                    continue
+                hit_batch_boundary = (processed_this_run % batch_size == 0) and batch_pause > 0
+                total_wait = (delay if delay > 0 else 0.0) + (batch_pause if hit_batch_boundary else 0.0)
+                if total_wait > 0:
+                    with jobs_lock:
+                        control["wait_until_mono"] = time.monotonic() + total_wait
+                    if delay and control["pause"].wait(delay):
                         store.set_run_status(run_id, "paused", str(log_path), finished=False)
+                        with jobs_lock:
+                            control["paused_mono"] = time.monotonic()
+                            control["wait_until_mono"] = None
                         break
+                    if hit_batch_boundary and control["pause"].wait(batch_pause):
+                        store.set_run_status(run_id, "paused", str(log_path), finished=False)
+                        with jobs_lock:
+                            control["paused_mono"] = time.monotonic()
+                            control["wait_until_mono"] = None
+                        break
+                    with jobs_lock:
+                        control["wait_until_mono"] = None
             else:
                 counts = store.get_run_counts(run_id)
                 final = "completed_with_errors" if (counts["failed"] or counts.get("bounced")) else "completed"
                 store.set_run_status(run_id, final, str(log_path), finished=True)
+                with jobs_lock:
+                    control["run_finished_mono"] = time.monotonic()
+                    control["in_flight_started_mono"] = None
+                    control["wait_until_mono"] = None
         counts = store.get_run_counts(run_id)
         run = store.get_run(run_id)
         if counts["pending"] == 0 and run["status"] in ("paused", "cancelled"):
             final_state = "completed_with_errors" if (counts["failed"] or counts.get("bounced")) else "completed"
             store.set_run_status(run_id, final_state, str(log_path), finished=True)
+            with jobs_lock:
+                control["run_finished_mono"] = time.monotonic()
+                control["in_flight_started_mono"] = None
             run = store.get_run(run_id)
         with jobs_lock:
             jobs[run_id] = {"status": run["status"], "processed": counts["sent"] + counts["failed"] + counts.get("bounced", 0),
@@ -1031,6 +1179,8 @@ def run_send_job(run_id):
     except Exception as exc:
         store.set_run_status(run_id, "failed", finished=True)
         with jobs_lock:
+            control["run_finished_mono"] = time.monotonic()
+            control["in_flight_started_mono"] = None
             jobs[run_id] = {"status": "failed", "finished": True, "fatal_error": str(exc)}
 
 
@@ -1137,10 +1287,19 @@ def status(job_id):
         return jsonify(error="Job not found."), 404
     counts = store.get_run_counts(job_id)
     state = run["status"]
+    elapsed_seconds, eta_seconds = _run_timing_metrics(job_id, run, counts["pending"])
+    with jobs_lock:
+        control = run_controls.get(job_id)
+        delay = control.get("delay") if control else None
+        batch_size = control.get("batch_size") if control else None
+        batch_pause = control.get("batch_pause") if control else None
+    send_stats = _send_plan_stats(counts["total"], delay=delay, batch_size=batch_size, batch_pause=batch_pause)
     return jsonify(status=state, profile_name=run.get("profile_name"),
                     processed=counts["sent"] + counts["failed"] + counts.get("bounced", 0), sent=counts["sent"],
                     failed=counts["failed"], bounced=counts.get("bounced", 0), pending=counts["pending"], total=counts["total"],
                     finished=state in ("completed", "completed_with_errors", "cancelled", "failed"),
+                    started_at=run.get("started_at"), finished_at=run.get("finished_at"),
+                    elapsed_seconds=elapsed_seconds, eta_seconds=eta_seconds, send_stats=send_stats,
                     log_file=run.get("log_path"), recipients=store.recipient_rows(job_id))
 
 
